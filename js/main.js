@@ -18,7 +18,6 @@
   const subclassSelect = $('subclassSelect');
   const statusEl = $('status');
   const contextPill = $('contextPill');
-  const compactToggle = $('compactToggle');
   const viewTabs = Array.from(document.querySelectorAll('[data-view]'));
   const loginBtn = $('loginBtn');
   const logoutBtn = $('logoutBtn');
@@ -491,7 +490,7 @@
     style: 'balanced',
     classFilter: 'all',
     subclass: 'all',
-    compact: false,
+    compact: true,
     view: 'recommended',
     liked: new Set(),
     sharedBuildId: null,
@@ -583,7 +582,8 @@
       state.classFilter = classFilters.includes(p.classFilter) ? p.classFilter : 'all';
       const subclasses = ['all', 'Solar', 'Arco', 'Vacío', 'Atadura', 'Estasis', 'Prismática'];
       state.subclass = subclasses.includes(p.subclass) ? p.subclass : 'all';
-      state.compact = !!p.compact;
+      // El modo compacto es siempre el activo (sin toggle).
+      state.compact = true;
       const views = ['recommended', 'saved', 'popular'];
       state.view = views.includes(p.view) ? p.view : 'recommended';
       const buildIds = new Set(BUILDS.map(b => b.id));
@@ -1759,7 +1759,6 @@
 
     // Topbar
     setText('.kicker', 'Destiny 2');
-    const compactLabel = document.querySelector('.compact-toggle span'); if (compactLabel) compactLabel.textContent = (LANG==='en' ? 'Compact' : 'Compacto');
     setText('#config-title', LANG==='en' ? 'Activity' : 'Actividad');
     setText('#results-title', LANG==='en' ? 'Builds' : 'Builds');
 
@@ -1939,12 +1938,6 @@
   });
 
 
-  compactToggle.addEventListener('change', () => {
-    state.compact = compactToggle.checked;
-    applyCompact();
-    saveState();
-  });
-
   recommendationsEl.addEventListener('click', (e) => {
     const likeBtn = e.target.closest('[data-like]');
     if (likeBtn) {
@@ -1991,6 +1984,8 @@
     state.style = 'balanced';
     state.classFilter = 'all';
     state.subclass = 'all';
+    state.compact = true;
+    applyCompact();
     state.view = 'recommended';
     activitySearch.value = '';
     renderActivityOptions();
@@ -2010,8 +2005,7 @@
   });
 
   function applyCompact() {
-    appEl.classList.toggle('compact', !!state.compact);
-    compactToggle.checked = !!state.compact;
+    if (appEl) appEl.classList.toggle('compact', true);
   }
 
   // Login propio + importar inventario (las credenciales viven en el servidor)

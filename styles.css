@@ -104,21 +104,6 @@ h1 {
 .auth-status[hidden] {
   display: none;
 }
-.compact-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--text-muted);
-  user-select: none;
-}
-.compact-toggle input {
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
 /* Layout */
 .layout {
   display: grid;
