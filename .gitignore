@@ -1,0 +1,25 @@
+# Datos locales y secretos (nunca subir)
+.cache/
+.cert/
+*.pfx
+*.pem
+*.key
+pass.txt
+.env
+.env.*
+!.env.example
+session.json
+sessions.json
+admins.json
+admin-key.txt
+
+# Backups y temporales
+*.bak
+*.bak2
+*.bak*
+*.tmp
+*.log
+node_modules/
+Thumbs.db
+desktop.ini
+.DS_Store

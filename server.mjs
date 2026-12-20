@@ -1,0 +1,993 @@
+﻿import http from 'node:http';
+import https from 'node:https';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 8787);
+const HOST = process.env.HOST || '127.0.0.1';
+const BUNGIE = process.env.BUNGIE_BASE || 'https://www.bungie.net';
+const CERT_DIR = path.join(__dirname, '.cert');
+const CACHE_DIR = process.env.D2_CACHE_DIR ? path.resolve(process.env.D2_CACHE_DIR) : path.join(__dirname, '.cache');
+const SESSIONS_FILE = path.join(CACHE_DIR, 'sessions.json');
+const BUILDS_FILE = path.join(CACHE_DIR, 'builds.json');
+const ADMINS_FILE = path.join(CACHE_DIR, 'admins.json');
+
+// Config de servidor para hosting (opcional). Si BUNGIE_CLIENT_ID y BUNGIE_API_KEY
+// están definidos, OAuth usa estas credenciales y el navegador no necesita enviarlas.
+const SERVER_CLIENT_ID = String(process.env.BUNGIE_CLIENT_ID || '').trim();
+const SERVER_API_KEY = String(process.env.BUNGIE_API_KEY || '').trim();
+const OAUTH_REDIRECT_URI = String(process.env.OAUTH_REDIRECT_URI || '').trim();
+const SERVER_OAUTH = !!(SERVER_CLIENT_ID || SERVER_API_KEY);
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.webp': 'image/webp'
+};
+
+// ---------- OAuth: sesiones por visitante (cookie HttpOnly -> fichero .cache/sessions.json) ----------
+fs.mkdirSync(CACHE_DIR, { recursive: true });
+
+const SID_COOKIE = 'd2_sid';
+const SID_RE = /^[a-f0-9]{64}$/;
+const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_SESSIONS = 500;
+
+function loadSessions() {
+  const map = new Map();
+  try {
+    const raw = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [sid, s] of Object.entries(raw)) {
+        if (SID_RE.test(sid) && s && typeof s === 'object' && typeof s.accessToken === 'string') map.set(sid, s);
+      }
+    }
+  } catch { /* sin sesiones guardadas */ }
+  return map;
+}
+
+function persistSessions() {
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  const tmp = SESSIONS_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(sessions), null, 2), 'utf8');
+  try { fs.chmodSync(tmp, 0o600); } catch { /* ignorar en sistemas sin permisos POSIX */ }
+  fs.renameSync(tmp, SESSIONS_FILE);
+}
+
+function parseCookies(req) {
+  const out = {};
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i === -1) continue;
+    const k = part.slice(0, i).trim();
+    if (!k) continue;
+    let v = part.slice(i + 1).trim();
+    try { v = decodeURIComponent(v); } catch { /* mantener valor crudo */ }
+    out[k] = v;
+  }
+  return out;
+}
+
+function isSecureRequest(req) {
+  if (req.socket && req.socket.encrypted) return true;
+  return String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
+}
+
+function sessionCookie(req, sid, clear = false) {
+  const parts = [`${SID_COOKIE}=${clear ? '' : sid}`, 'Path=/', 'HttpOnly', 'SameSite=Lax'];
+  parts.push(clear ? 'Max-Age=0' : `Max-Age=${Math.floor(SESSION_MAX_AGE_MS / 1000)}`);
+  if (isSecureRequest(req)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+function getSid(req) {
+  const sid = parseCookies(req)[SID_COOKIE];
+  return sid && SID_RE.test(sid) ? sid : null;
+}
+
+function newSid() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+function setSidCookie(req, res, sid, clear = false) {
+  res.setHeader('Set-Cookie', sessionCookie(req, sid, clear));
+}
+
+// ---------- Admin: allowlist de cuentas de Bungie + builds publicadas ----------
+// La allowlist son membershipId de Destiny 2 (no nombres visibles). Fuentes:
+// variable ADMIN_MEMBERSHIP_IDS (separados por comas) y .cache/admins.json.
+function loadAdminIds() {
+  const ids = new Set();
+  for (const id of String(process.env.ADMIN_MEMBERSHIP_IDS || '').split(/[\s,;]+/)) {
+    const clean = id.trim();
+    if (clean) ids.add(clean);
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(ADMINS_FILE, 'utf8'));
+    const arr = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.membershipIds) ? raw.membershipIds : []);
+    for (const id of arr) {
+      const clean = String(id || '').trim();
+      if (clean) ids.add(clean);
+    }
+  } catch { /* allowlist vacía */ }
+  return ids;
+}
+
+function adminBootstrapAllowed() {
+  return String(process.env.ADMIN_BOOTSTRAP || '1') !== '0';
+}
+
+// Bootstrap: si la allowlist está vacía, la primera cuenta de Bungie que completa
+// OAuth (o importa su perfil) se registra como admin. Pensado para hacerlo antes
+// de exponer el servidor al público; en producción fija ADMIN_MEMBERSHIP_IDS.
+function maybeBootstrapAdmin(membershipId) {
+  const id = String(membershipId || '').trim();
+  if (!id || !adminBootstrapAllowed()) return false;
+  if (loadAdminIds().size > 0) return false;
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    const tmp = ADMINS_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify([id], null, 2), 'utf8');
+    fs.renameSync(tmp, ADMINS_FILE);
+    console.log(`[admin] Allowlist vacía: registrado como admin el primer perfil de Bungie conectado (membershipId ${id}).`);
+    return true;
+  } catch (e) {
+    console.warn('[admin] No se pudo guardar la allowlist:', e.message);
+    return false;
+  }
+}
+
+function isAdminMembership(membershipId) {
+  const id = String(membershipId || '').trim();
+  return !!id && loadAdminIds().has(id);
+}
+
+function loadAdminBuilds() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(BUILDS_FILE, 'utf8'));
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter(b => b && typeof b === 'object' && typeof b.id === 'string' && typeof b.name === 'string')
+      .map(b => ({ ...b, source: 'admin' }));
+  } catch {
+    return [];
+  }
+}
+
+function persistAdminBuilds(list) {
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  const tmp = BUILDS_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(list, null, 2), 'utf8');
+  fs.renameSync(tmp, BUILDS_FILE);
+}
+
+const ADMIN_CLASSES = ['Cualquiera', 'Titán', 'Cazador', 'Hechicero'];
+const ADMIN_SUBCLASSES = ['A elección', 'Cualquiera', 'Solar', 'Arco', 'Vacío', 'Atadura', 'Estasis', 'Prismática'];
+const ADMIN_FOCUS = ['survivability', 'dps', 'adclear', 'support', 'balanced', 'duel', 'neutral'];
+const ADMIN_TAGS = [
+  'pve', 'pvp', 'pvevp', 'endgame', 'champions', 'team', 'solo_friendly', 'density', 'casual',
+  'invasion', 'duel', 'neutral', 'control', 'match_game', 'dps', 'adclear', 'support',
+  'survivability', 'strand', 'void', 'solar', 'arc', 'stasis', 'prismatic'
+];
+const ADMIN_COUNTERS = ['anti_barrier', 'anti_overload', 'anti_unstoppable', 'shield_match'];
+const ADMIN_SLOTS = ['Subclase', 'Exótico', 'Arma', 'Primaria', 'Energética', 'Especial', 'Pesada', 'Alternativa', 'Mods', 'Stats'];
+const SAFE_ID_RE = /^[a-z0-9_]{2,48}$/i;
+
+function flattenAdminList(value, allowed, max = 20) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const v of value) {
+    const s = String(v || '').trim();
+    if (!s) continue;
+    if (allowed && !allowed.includes(s)) continue;
+    if (out.includes(s)) continue;
+    out.push(s);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function normalizeAdminBuild(input, existing = null) {
+  const src = input && typeof input === 'object' ? input : {};
+  const name = String(src.name || '').trim().slice(0, 80);
+  if (name.length < 3) throw new Error('El nombre de la build es obligatorio (mínimo 3 caracteres).');
+  const author = String(src.author || '').trim().slice(0, 60) || 'Admin';
+  const cls = ADMIN_CLASSES.includes(src.class) ? src.class : 'Cualquiera';
+  const subclass = ADMIN_SUBCLASSES.includes(src.subclass) ? src.subclass : 'A elección';
+  const focus = flattenAdminList(src.focus, ADMIN_FOCUS, 8);
+  const tags = flattenAdminList(src.tags, ADMIN_TAGS, 20);
+  const counters = flattenAdminList(src.counters, ADMIN_COUNTERS, 8);
+  const itemIds = (v) => flattenAdminList(v, null, 12).filter(id => SAFE_ID_RE.test(id));
+  const required = itemIds(src.required);
+  const recommended = itemIds(src.recommended).filter(id => !required.includes(id));
+
+  const loadout = [];
+  for (const row of (Array.isArray(src.loadout) ? src.loadout : [])) {
+    if (!row || typeof row !== 'object') continue;
+    const item = String(row.item || '').trim().slice(0, 180);
+    if (!item) continue;
+    const entry = { slot: ADMIN_SLOTS.includes(row.slot) ? row.slot : 'Arma', item };
+    if (row.id && SAFE_ID_RE.test(String(row.id))) entry.id = String(row.id);
+    loadout.push(entry);
+    if (loadout.length >= 12) break;
+  }
+  if (!loadout.length) throw new Error('Añade al menos una fila al loadout.');
+
+  const whyRaw = Array.isArray(src.why) ? src.why : String(src.why || '').split(/\r?\n/);
+  const why = whyRaw.map(x => String(x || '').trim().slice(0, 240)).filter(Boolean).slice(0, 6);
+  if (!why.length) why.push('Build publicada desde el panel de admin.');
+
+  const now = Date.now();
+  return {
+    id: existing?.id || `admin_${now.toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+    name,
+    author,
+    class: cls,
+    subclass,
+    focus,
+    tags,
+    counters,
+    required,
+    recommended,
+    loadout,
+    why,
+    source: 'admin',
+    createdAt: existing?.createdAt || now,
+    updatedAt: now
+  };
+}
+
+let sessions = loadSessions();
+
+function pruneSessions() {
+  const now = Date.now();
+  const entries = [...sessions.entries()].filter(([, s]) => !s.connectedAt || now - s.connectedAt < SESSION_MAX_AGE_MS);
+  entries.sort((a, b) => (a[1].connectedAt || 0) - (b[1].connectedAt || 0));
+  while (entries.length >= MAX_SESSIONS) entries.shift();
+  sessions = new Map(entries);
+}
+
+const pendingAuth = new Map(); // state -> { clientId, apiKey, redirectUri, sid, createdAt }
+
+function cleanupPending() {
+  const cutoff = Date.now() - 15 * 60 * 1000;
+  for (const [key, val] of pendingAuth) {
+    if (val.createdAt < cutoff) pendingAuth.delete(key);
+  }
+}
+
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store'
+  });
+  res.end(body);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', c => {
+      size += c.length;
+      if (size > 1024 * 1024) { reject(new Error('Body too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(new Error('JSON inválido'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+// ---------- Bungie token handling ----------
+async function exchangeCode({ code, clientId, redirectUri, apiKey }) {
+  const params = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    client_id: clientId
+  });
+  if (redirectUri) params.set('redirect_uri', redirectUri);
+  const r = await fetch(`${BUNGIE}/platform/app/oauth/token/`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'X-API-Key': apiKey,
+      'Accept': 'application/json'
+    },
+    body: params.toString()
+  });
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* ignore */ }
+  if (!r.ok || !json || !json.access_token) {
+    throw new Error(`Token exchange falló (HTTP ${r.status}): ${json?.error_description || json?.error || text.slice(0, 200)}`);
+  }
+  return json;
+}
+
+async function refreshAccessToken(s) {
+  if (!s?.refreshToken) return null;
+  try {
+    const params = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: s.refreshToken,
+      client_id: s.clientId
+    });
+    const r = await fetch(`${BUNGIE}/platform/app/oauth/token/`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-API-Key': s.apiKey,
+        'Accept': 'application/json'
+      },
+      body: params.toString()
+    });
+    const json = await r.json();
+    if (!r.ok || !json.access_token) return null;
+    s.accessToken = json.access_token;
+    if (json.refresh_token) s.refreshToken = json.refresh_token;
+    s.expiresAt = Date.now() + (Number(json.expires_in) || 3600) * 1000;
+    return s;
+  } catch {
+    return null;
+  }
+}
+
+function isSessionActive(s) {
+  return !!(s && s.expiresAt && Date.now() < s.expiresAt - 30000);
+}
+
+// Devuelve la sesión activa del visitante (cookie d2_sid), refrescándola si se puede.
+async function getValidSession(req) {
+  const sid = getSid(req);
+  if (!sid) return null;
+  const s = sessions.get(sid);
+  if (!s) return null;
+  if (isSessionActive(s)) return s;
+  const refreshed = await refreshAccessToken(s);
+  if (!refreshed) return null;
+  sessions.set(sid, refreshed);
+  persistSessions();
+  return refreshed;
+}
+
+// Lee la cuenta Destiny 2 principal del token de Bungie y la guarda en la sesión.
+async function hydrateSessionMembership(s, { bootstrap = true } = {}) {
+  try {
+    const headers = {
+      Authorization: `Bearer ${s.accessToken}`,
+      'X-API-Key': s.apiKey,
+      Accept: 'application/json'
+    };
+    const memRes = await fetch(`${BUNGIE}/Platform/User/GetMembershipsForCurrentUser/`, { headers });
+    const memJson = await memRes.json().catch(() => null);
+    if (!memJson || memJson.ErrorCode !== 1) return null;
+    const memberships = memJson.Response?.destinyMemberships || [];
+    if (!memberships.length) return null;
+    const primaryId = memJson.Response.primaryMembershipId;
+    const member = memberships.find(m => m.membershipId === primaryId) || memberships[0];
+    if (!member) return null;
+    s.displayName = member.displayName || s.displayName || '';
+    s.membershipType = member.membershipType ?? null;
+    s.membershipId = member.membershipId || null;
+    if (bootstrap) maybeBootstrapAdmin(s.membershipId);
+    return member;
+  } catch {
+    return null;
+  }
+}
+
+// Autorización de admin: sesión OAuth activa (cookie d2_sid) + membershipId en la allowlist.
+async function getAdminAuth(req) {
+  const sid = getSid(req);
+  let s = sid ? sessions.get(sid) : null;
+  if (!sid || !s) {
+    return { ok: false, status: 401, error: 'reauth', message: 'Conecta tu cuenta de Bungie para administrar.' };
+  }
+  if (!isSessionActive(s)) {
+    // Si Bungie entregó refresh token, intentamos renovar la sesión antes de rechazar.
+    const refreshed = await refreshAccessToken(s);
+    if (!refreshed) {
+      return { ok: false, status: 401, error: 'reauth', message: 'Tu sesión de Bungie caducó. Vuelve a conectar tu cuenta.' };
+    }
+    s = refreshed;
+    sessions.set(sid, s);
+    persistSessions();
+  }
+  if (!s.membershipId) {
+    await hydrateSessionMembership(s, { bootstrap: true });
+    sessions.set(sid, s);
+    persistSessions();
+  }
+  if (!s.membershipId) {
+    return { ok: false, status: 401, error: 'reauth', message: 'No se pudo verificar tu cuenta de Bungie. Vuelve a conectar.' };
+  }
+  if (!isAdminMembership(s.membershipId)) {
+    return { ok: false, status: 403, error: 'forbidden', message: 'Esta cuenta de Bungie no tiene permiso de administrador.' };
+  }
+  return { ok: true, sid, session: s };
+}
+
+function isSameOriginRequest(req) {
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (fetchSite === 'cross-site') return false;
+  const origin = String(req.headers.origin || '').trim();
+  if (!origin) return true;
+  try {
+    const o = new URL(origin);
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    return o.host === host;
+  } catch {
+    return false;
+  }
+}
+
+// ---------- Manifest item definitions (cached) ----------
+// v2: nombre en español (si está disponible) + nombre en inglés para mapear el catálogo,
+// además de rareza (tierType), tipo y clase para filtrar el inventario en la UI.
+const ITEM_INDEX_SCHEMA = 'v2';
+let itemIndexCache = { version: null, data: null };
+const modCache = new Map(); // `${version}:${lang}` -> modifiers list
+
+function manifestUrl(p) {
+  if (!p) return '';
+  // jsonWorldComponentContentPaths suele devolver rutas relativas sin "/" inicial
+  // (ej. "common/destiny2_content/json/en/..."), por eso normalizamos la URL.
+  return /^https?:\/\//i.test(p) ? p : `${BUNGIE}/${String(p).replace(/^\/+/, '')}`;
+}
+
+async function fetchJson(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+async function getItemIndex(apiKey) {
+  const mRes = await fetch(`${BUNGIE}/Platform/Destiny2/Manifest/`, {
+    headers: { 'X-API-Key': apiKey, 'Accept': 'application/json' }
+  });
+  if (!mRes.ok) throw new Error('No se pudo obtener el manifest (HTTP ' + mRes.status + ')');
+  const mJson = await mRes.json();
+  if (mJson.ErrorCode !== 1 || !mJson.Response) throw new Error(mJson.Message || 'Manifest inválido');
+  const version = mJson.Response.version || 'unknown';
+
+  if (itemIndexCache.version === version && itemIndexCache.data) return itemIndexCache.data;
+
+  const indexName = `items-index-${ITEM_INDEX_SCHEMA}-${version}.json`;
+  const indexPath = path.join(CACHE_DIR, indexName);
+  if (fs.existsSync(indexPath)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+      itemIndexCache = { version, data };
+      return data;
+    } catch { /* re-download below */ }
+  }
+
+  const paths = mJson.Response.jsonWorldComponentContentPaths || {};
+  const enPaths = paths.en || {};
+  const esPaths = paths.es || paths['es-mx'] || enPaths;
+  const enItemPath = enPaths.DestinyInventoryItemDefinition;
+  const esItemPath = esPaths.DestinyInventoryItemDefinition;
+  if (!enItemPath) throw new Error('No se encontró DestinyInventoryItemDefinition en el manifest');
+
+  const enUrl = manifestUrl(enItemPath);
+  const esUrl = esItemPath ? manifestUrl(esItemPath) : enUrl;
+  let defsEn;
+  let defsEs = null;
+  if (esUrl !== enUrl) {
+    const [enResult, esResult] = await Promise.allSettled([fetchJson(enUrl), fetchJson(esUrl)]);
+    if (enResult.status !== 'fulfilled') {
+      throw new Error('No se pudieron descargar las definiciones de ítems (' + (enResult.reason?.message || 'error') + ')');
+    }
+    defsEn = enResult.value;
+    if (esResult.status === 'fulfilled') defsEs = esResult.value;
+    else console.warn('No se pudo descargar el manifest en español; usando nombres en inglés:', esResult.reason?.message || 'error');
+  } else {
+    defsEn = await fetchJson(enUrl);
+  }
+
+  const index = {};
+  for (const [hash, def] of Object.entries(defsEn || {})) {
+    const esDef = defsEs ? defsEs[hash] : null;
+    const nameEn = def?.displayProperties?.name || '';
+    const nameEs = esDef?.displayProperties?.name || '';
+    const name = nameEs || nameEn;
+    if (!name) continue;
+    index[hash] = {
+      name,
+      nameEn: nameEn || name,
+      icon: def?.displayProperties?.icon || esDef?.displayProperties?.icon || '',
+      itemType: def?.itemType ?? -1,
+      itemTypeDisplayName: esDef?.itemTypeDisplayName || def?.itemTypeDisplayName || '',
+      tierType: def?.inventory?.tierType ?? 0,
+      tierTypeName: esDef?.inventory?.tierTypeName || def?.inventory?.tierTypeName || '',
+      classType: def?.classType ?? 3
+    };
+  }
+
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    fs.writeFileSync(indexPath, JSON.stringify(index), 'utf8');
+    // remove older index files (versiones anteriores del manifest o del esquema)
+    for (const f of fs.readdirSync(CACHE_DIR)) {
+      if (f.startsWith('items-index-') && f !== indexName) {
+        try { fs.unlinkSync(path.join(CACHE_DIR, f)); } catch { /* ignore */ }
+      }
+    }
+  } catch { /* cache write failures are non-fatal */ }
+
+  itemIndexCache = { version, data: index };
+  return index;
+}
+
+// ---------- HTTP(S) request handler ----------
+async function handler(req, res) {
+  try {
+    const url = new URL(req.url, `https://${HOST}:${PORT}`);
+    const pathname = url.pathname;
+
+    // ---- OAuth: start ----
+    if (pathname === '/api/oauth/start' && req.method === 'POST') {
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: 'bad_request', message: e.message }); }
+      let clientId, apiKey, redirectUri;
+      if (SERVER_OAUTH) {
+        // Modo servidor (hosting): credenciales solo en variables de entorno.
+        if (!SERVER_CLIENT_ID || !SERVER_API_KEY) {
+          return sendJson(res, 400, { error: 'server_config', message: 'Faltan BUNGIE_CLIENT_ID o BUNGIE_API_KEY en el servidor.' });
+        }
+        clientId = SERVER_CLIENT_ID;
+        apiKey = SERVER_API_KEY;
+        if (OAUTH_REDIRECT_URI) {
+          redirectUri = OAUTH_REDIRECT_URI;
+        } else {
+          const proto = isSecureRequest(req) ? 'https' : 'http';
+          const host = String(req.headers['x-forwarded-host'] || req.headers.host || `${HOST}:${PORT}`).split(',')[0].trim();
+          redirectUri = `${proto}://${host}/`;
+        }
+        try {
+          if (new URL(redirectUri).protocol !== 'https:') throw new Error('https');
+        } catch {
+          return sendJson(res, 400, { error: 'redirect', message: 'OAUTH_REDIRECT_URI debe ser una URL https válida (o define OAUTH_REDIRECT_URI).' });
+        }
+      } else {
+        // Modo local: el navegador envía su client_id, API key y redirect https local.
+        clientId = String(body.clientId || '').trim();
+        apiKey = String(body.apiKey || '').trim();
+        redirectUri = String(body.redirectUri || '').trim();
+        if (!clientId || !apiKey) return sendJson(res, 400, { error: 'missing', message: 'Faltan OAuth Client ID o API key.' });
+        try {
+          const u = new URL(redirectUri);
+          if (u.protocol !== 'https:' || !['127.0.0.1', 'localhost'].includes(u.hostname)) {
+            throw new Error('redirect_uri no permitido');
+          }
+        } catch {
+          return sendJson(res, 400, { error: 'redirect', message: 'Redirect URL inválida. Debe ser https://127.0.0.1:8787/ (la registrada en Bungie).' });
+        }
+      }
+      cleanupPending();
+      const state = crypto.randomBytes(24).toString('hex');
+      // Reutiliza el sid actual solo para poder borrar su sesión anterior en el callback.
+      const sid = getSid(req) || newSid();
+      pendingAuth.set(state, { clientId, apiKey, redirectUri, sid, createdAt: Date.now() });
+      setSidCookie(req, res, sid);
+      const authUrl = new URL(`${BUNGIE}/en/oauth/authorize`);
+      authUrl.searchParams.set('client_id', clientId);
+      authUrl.searchParams.set('response_type', 'code');
+      authUrl.searchParams.set('state', state);
+      authUrl.searchParams.set('redirect_uri', redirectUri);
+      return sendJson(res, 200, { authUrl: authUrl.toString() });
+    }
+
+    // ---- OAuth: callback ----
+    // Bungie redirige a la Redirect URL registrada (p. ej. https://tu-dominio/ o
+    // https://127.0.0.1:8787/), así que el callback llega a la raíz con
+    // ?code=...&state=.... También aceptamos /oauth/callback.
+    const isRootCallback = pathname === '/' && (
+      url.searchParams.has('code') || url.searchParams.has('state') || url.searchParams.has('error')
+    );
+    if ((pathname === '/oauth/callback' || isRootCallback) && req.method === 'GET') {
+      const err = url.searchParams.get('error');
+      if (err) {
+        const msg = url.searchParams.get('error_description') || err;
+        res.writeHead(302, { Location: `/?oauth=error&message=${encodeURIComponent(msg)}` });
+        return res.end();
+      }
+      const code = url.searchParams.get('code');
+      const state = url.searchParams.get('state');
+      const pending = state ? pendingAuth.get(state) : null;
+      if (state) pendingAuth.delete(state);
+      if (!code || !pending) {
+        res.writeHead(302, { Location: `/?oauth=error&message=${encodeURIComponent('Estado OAuth inválido o caducado. Inténtalo de nuevo.')}` });
+        return res.end();
+      }
+      try {
+        const token = await exchangeCode({
+          code,
+          clientId: pending.clientId,
+          redirectUri: pending.redirectUri,
+          apiKey: pending.apiKey
+        });
+        // Rotamos el id de sesión al autenticar (evita fijación de sesión).
+        if (pending.sid) sessions.delete(pending.sid);
+        const sid = newSid();
+        const fresh = {
+          accessToken: token.access_token,
+          refreshToken: token.refresh_token || null,
+          expiresAt: Date.now() + (Number(token.expires_in) || 3600) * 1000,
+          bungieMembershipId: token.membership_id || null,
+          clientId: pending.clientId,
+          apiKey: pending.apiKey,
+          redirectUri: pending.redirectUri,
+          connectedAt: Date.now(),
+          displayName: '',
+          membershipType: null,
+          membershipId: null
+        };
+        // Resuelve la cuenta Destiny 2 y aplica el bootstrap de admin (si la allowlist está vacía).
+        await hydrateSessionMembership(fresh, { bootstrap: true });
+        sessions.set(sid, fresh);
+        pruneSessions();
+        persistSessions();
+        setSidCookie(req, res, sid);
+        res.writeHead(302, { Location: '/?oauth=ok' });
+        return res.end();
+      } catch (e) {
+        console.error('OAuth callback error:', e.message);
+        res.writeHead(302, { Location: `/?oauth=error&message=${encodeURIComponent(e.message)}` });
+        return res.end();
+      }
+    }
+
+    // ---- OAuth: status ----
+    if (pathname === '/api/oauth/status' && req.method === 'GET') {
+      const sid = getSid(req);
+      const s = sid ? sessions.get(sid) : null;
+      const active = isSessionActive(s);
+      // Si por alguna razón la sesión aún no tiene membershipId, intentamos resolverlo.
+      if (active && !s.membershipId) {
+        await hydrateSessionMembership(s, { bootstrap: true });
+        if (s.membershipId) { sessions.set(sid, s); persistSessions(); }
+      }
+      const hasSession = !!s;
+      const expired = hasSession && !active;
+      return sendJson(res, 200, {
+        connected: active,
+        expired,
+        needsReauth: hasSession && expired && !s.refreshToken,
+        refreshable: !!(hasSession && s.refreshToken),
+        displayName: s?.displayName || '',
+        expiresAt: s?.expiresAt || null,
+        membershipType: s?.membershipType ?? null,
+        membershipId: s?.membershipId || null,
+        isAdmin: active && isAdminMembership(s.membershipId),
+        serverConfig: { oauth: SERVER_OAUTH, apiKey: !!SERVER_API_KEY }
+      });
+    }
+
+    // ---- OAuth: logout ----
+    if (pathname === '/api/oauth/logout' && req.method === 'POST') {
+      const sid = getSid(req);
+      if (sid) sessions.delete(sid);
+      persistSessions();
+      setSidCookie(req, res, '', true);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // ---- Builds publicadas por admin (lectura pública) ----
+    if (pathname === '/api/builds' && req.method === 'GET') {
+      return sendJson(res, 200, { ok: true, builds: loadAdminBuilds() });
+    }
+
+    // ---- Admin: CRUD de builds (sesión OAuth activa + membershipId en allowlist) ----
+    if (pathname === '/api/admin/verify' && req.method === 'GET') {
+      const auth = await getAdminAuth(req);
+      if (!auth.ok) return sendJson(res, auth.status, { error: auth.error, message: auth.message });
+      return sendJson(res, 200, { ok: true, membershipId: auth.session.membershipId, displayName: auth.session.displayName || '' });
+    }
+    if (pathname === '/api/admin/builds' || pathname.startsWith('/api/admin/builds/')) {
+      const auth = await getAdminAuth(req);
+      if (!auth.ok) return sendJson(res, auth.status, { error: auth.error, message: auth.message });
+      if (req.method !== 'GET' && !isSameOriginRequest(req)) {
+        return sendJson(res, 403, { error: 'origin', message: 'Origen no permitido.' });
+      }
+      const list = loadAdminBuilds();
+      if (pathname === '/api/admin/builds' && req.method === 'POST') {
+        let body;
+        try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: 'bad_request', message: e.message }); }
+        let build;
+        try { build = normalizeAdminBuild(body); } catch (e) { return sendJson(res, 400, { error: 'validation', message: e.message }); }
+        list.push(build);
+        persistAdminBuilds(list);
+        return sendJson(res, 201, { ok: true, build });
+      }
+      const prefix = '/api/admin/builds/';
+      if (pathname.startsWith(prefix)) {
+        let id = '';
+        try { id = decodeURIComponent(pathname.slice(prefix.length)); } catch { /* invalid id */ }
+        const idx = list.findIndex(b => b.id === id);
+        if (idx === -1) return sendJson(res, 404, { error: 'not_found', message: 'Build no encontrada.' });
+        if (req.method === 'PUT') {
+          let body;
+          try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: 'bad_request', message: e.message }); }
+          let build;
+          try { build = normalizeAdminBuild(body, list[idx]); } catch (e) { return sendJson(res, 400, { error: 'validation', message: e.message }); }
+          list[idx] = build;
+          persistAdminBuilds(list);
+          return sendJson(res, 200, { ok: true, build });
+        }
+        if (req.method === 'DELETE') {
+          list.splice(idx, 1);
+          persistAdminBuilds(list);
+          return sendJson(res, 200, { ok: true });
+        }
+      }
+      return sendJson(res, 405, { error: 'method', message: 'Método no permitido.' });
+    }
+
+    // ---- Profile import (read-only) ----
+    if (pathname === '/api/profile' && req.method === 'GET') {
+      const s = await getValidSession(req);
+      if (!s) {
+        return sendJson(res, 401, {
+          error: 'reauth',
+          message: 'No hay sesión de Bungie activa o caducó. Pulsa "Conectar con Bungie" de nuevo.'
+        });
+      }
+      const headers = {
+        Authorization: `Bearer ${s.accessToken}`,
+        'X-API-Key': s.apiKey,
+        'Accept': 'application/json'
+      };
+
+      const memRes = await fetch(`${BUNGIE}/Platform/User/GetMembershipsForCurrentUser/`, { headers });
+      const memJson = await memRes.json().catch(() => null);
+      if (!memJson || memJson.ErrorCode !== 1) {
+        if (memRes.status === 401) return sendJson(res, 401, { error: 'reauth', message: 'La sesión de Bungie caducó. Vuelve a conectar.' });
+        return sendJson(res, 400, { error: 'bungie', message: memJson?.Message || 'No se pudieron leer tus cuentas de Bungie.' });
+      }
+      const memberships = memJson.Response?.destinyMemberships || [];
+      if (!memberships.length) {
+        return sendJson(res, 400, { error: 'nomembership', message: 'No se encontró una cuenta de Destiny 2 en este perfil.' });
+      }
+      const primaryId = memJson.Response.primaryMembershipId;
+      const member = memberships.find(m => m.membershipId === primaryId) || memberships[0];
+
+      const profRes = await fetch(
+        `${BUNGIE}/Platform/Destiny2/${member.membershipType}/Profile/${member.membershipId}/?components=100,102,200,201,205`,
+        { headers }
+      );
+      const profJson = await profRes.json().catch(() => null);
+      if (!profJson || profJson.ErrorCode !== 1) {
+        if (profRes.status === 401) return sendJson(res, 401, { error: 'reauth', message: 'La sesión de Bungie caducó. Vuelve a conectar.' });
+        const status = profJson?.ErrorStatus || '';
+        let msg = profJson?.Message || 'No se pudo leer tu perfil de Destiny 2.';
+        if (/privacy/i.test(status) || /privacy/i.test(msg)) {
+          msg = 'Tu perfil/inventario de Destiny 2 es privado. Activa el acceso en bungie.net (Cuenta > Privacidad) o en el juego (Ajustes > Privacidad).';
+        }
+        return sendJson(res, 400, { error: 'bungie', message: msg });
+      }
+
+      const data = profJson.Response || {};
+      const characters = Object.values(data.characters?.data || {}).map(c => ({
+        characterId: c.characterId,
+        classType: c.classType,
+        light: c.light,
+        emblemPath: c.emblemPath || ''
+      }));
+
+      // Collect item instances across profile (vault etc.), character inventories and equipment
+      const instances = new Map(); // itemHash -> { itemHash, bucketHash, equipped, count }
+      function collect(list, isEquipped = false) {
+        for (const it of list || []) {
+          const hash = it.itemHash;
+          if (!hash) continue;
+          const prev = instances.get(hash);
+          if (!prev) {
+            instances.set(hash, { itemHash: hash, bucketHash: it.bucketHash, equipped: !!(isEquipped || it.equipped), count: 1 });
+          } else {
+            prev.count += 1;
+            if (isEquipped || it.equipped) prev.equipped = true;
+          }
+        }
+      }
+      collect(data.profileInventory?.data?.items);
+      for (const block of Object.values(data.characterInventories?.data || {})) collect(block?.items);
+      for (const block of Object.values(data.characterEquipment?.data || {})) collect(block?.items, true);
+
+      let itemIndex;
+      try {
+        itemIndex = await getItemIndex(s.apiKey);
+      } catch (e) {
+        console.error('Item manifest error:', e.message);
+        return sendJson(res, 500, { error: 'manifest', message: 'No se pudo cargar el catálogo de ítems del manifest: ' + e.message });
+      }
+
+      const ownedItems = [];
+      for (const [hash, meta] of instances) {
+        const def = itemIndex[String(hash)];
+        if (!def) continue;
+        // Solo armas (3) y armaduras (2): materiales, consumibles, naves, etc. no van al caso.
+        if (def.itemType !== 2 && def.itemType !== 3) continue;
+        ownedItems.push({
+          hash,
+          name: def.name,
+          nameEn: def.nameEn || def.name,
+          icon: def.icon,
+          itemType: def.itemType,
+          itemTypeDisplayName: def.itemTypeDisplayName,
+          tierType: def.tierType ?? 0,
+          tierTypeName: def.tierTypeName || '',
+          classType: def.classType ?? 3,
+          equipped: meta.equipped,
+          count: meta.count
+        });
+      }
+
+      s.displayName = member.displayName || '';
+      s.membershipType = member.membershipType;
+      s.membershipId = member.membershipId;
+      maybeBootstrapAdmin(s.membershipId);
+      persistSessions();
+
+      return sendJson(res, 200, {
+        ok: true,
+        account: {
+          displayName: member.displayName || '',
+          membershipType: member.membershipType,
+          membershipId: member.membershipId
+        },
+        characters,
+        ownedItems
+      });
+    }
+
+    // ---- Proxy Bungie Platform API (adds CORS, forwards API key) ----
+    if (pathname.startsWith('/Platform/')) {
+      const target = BUNGIE + pathname + url.search;
+      const headers = { 'Accept': 'application/json' };
+      const apiKey = req.headers['x-api-key'] || SERVER_API_KEY;
+      if (apiKey) headers['X-API-Key'] = apiKey;
+      const r = await fetch(target, { headers });
+      const body = Buffer.from(await r.arrayBuffer());
+      res.writeHead(r.status, {
+        'content-type': r.headers.get('content-type') || 'application/json',
+        'cache-control': 'no-store'
+      });
+      res.end(body);
+      return;
+    }
+
+    // ---- Proxy static Bungie content (manifest json / icons) ----
+    if (pathname.startsWith('/common/')) {
+      const target = BUNGIE + pathname;
+      const r = await fetch(target);
+      const body = Buffer.from(await r.arrayBuffer());
+      res.writeHead(r.status, {
+        'content-type': r.headers.get('content-type') || 'application/octet-stream',
+        'cache-control': 'public, max-age=3600'
+      });
+      res.end(body);
+      return;
+    }
+
+    // ---- Bungie manifest -> activity modifiers (JSON) ----
+    if (pathname === '/api/manifest/modifiers' && req.method === 'GET') {
+      const lang = (url.searchParams.get('lang') || 'es').toLowerCase().startsWith('en') ? 'en' : 'es';
+      const apiKey = (process.env.BUNGIE_API_KEY || url.searchParams.get('apiKey') || '').trim();
+      if (!apiKey) return sendJson(res, 400, { error: 'missing_api_key', message: 'Missing API key' });
+      try {
+        const mRes = await fetch(`${BUNGIE}/Platform/Destiny2/Manifest/`, { headers: { 'X-API-Key': apiKey, 'Accept': 'application/json' } });
+        if (!mRes.ok) throw new Error('Manifest fetch failed (HTTP ' + mRes.status + ')');
+        const mJson = await mRes.json();
+        if (mJson.ErrorCode !== 1 || !mJson.Response) throw new Error(mJson.Message || 'Invalid manifest response');
+        const version = mJson.Response.version || 'unknown';
+        const cacheKey = `${version}:${lang}`;
+        if (modCache.has(cacheKey)) return sendJson(res, 200, { version, lang, modifiers: modCache.get(cacheKey), source: 'cache' });
+
+        const paths = mJson.Response.jsonWorldComponentContentPaths || {};
+        const langPaths = paths[lang] || paths.en || {};
+        const defPath = langPaths.DestinyActivityModifierDefinition;
+        if (!defPath) throw new Error('DestinyActivityModifierDefinition not found in manifest');
+        const defs = await fetchJson(manifestUrl(defPath));
+        const mods = Object.values(defs)
+          .filter(d => d && d.displayProperties && d.displayProperties.name)
+          .map(d => ({
+            id: String(d.hash),
+            name: d.displayProperties.name,
+            description: d.displayProperties.description || '',
+            icon: d.displayProperties.icon ? (String(d.displayProperties.icon).startsWith('http') ? d.displayProperties.icon : `${BUNGIE}${d.displayProperties.icon}`) : ''
+          }))
+          .filter(m => m.name && !/^classified/i.test(m.name))
+          .sort((a, b) => a.name.localeCompare(b.name));
+
+        modCache.set(cacheKey, mods);
+        return sendJson(res, 200, { version, lang, modifiers: mods, source: 'manifest' });
+      } catch (e) {
+        return sendJson(res, 500, { error: 'manifest', message: e.message || String(e) });
+      }
+    }
+
+    // ---- Static files ----
+    const decoded = decodeURIComponent(pathname);
+    if (decoded.startsWith('/.cert') || decoded.startsWith('/.cache') || decoded.includes('/.')) {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+      return res.end('Forbidden');
+    }
+    const filePath = path.join(__dirname, decoded === '/' ? '/index.html' : decoded);
+    if (!filePath.startsWith(__dirname + path.sep) && filePath !== __dirname) {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+      return res.end('Forbidden');
+    }
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      return res.end('Not found');
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, { 'content-type': MIME[ext] || 'application/octet-stream', 'cache-control': 'no-store' });
+    fs.createReadStream(filePath).pipe(res);
+  } catch (err) {
+    console.error('Server error:', err);
+    try {
+      res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end(String(err && err.message || err));
+    } catch { /* ignore */ }
+  }
+}
+
+// ---------- Start server (HTTPS if dev cert exists, else HTTP fallback) ----------
+const pfxPath = path.join(CERT_DIR, 'dev.pfx');
+const passPath = path.join(CERT_DIR, 'pass.txt');
+let server;
+let scheme = 'http';
+
+if (fs.existsSync(pfxPath) && fs.existsSync(passPath)) {
+  try {
+    const pfx = fs.readFileSync(pfxPath);
+    const passphrase = fs.readFileSync(passPath, 'utf8').trim();
+    server = https.createServer({ pfx, passphrase }, handler);
+    scheme = 'https';
+  } catch (e) {
+    console.warn('No se pudo cargar el certificado local, usando HTTP:', e.message);
+  }
+}
+if (!server) {
+  server = http.createServer(handler);
+}
+
+server.listen(PORT, HOST, () => {
+  console.log(`Destiny Build Advisor MVP: ${scheme}://${HOST}:${PORT}/`);
+  if (scheme === 'https') {
+    console.log('HTTPS activo con certificado autofirmado local (acepta el aviso del navegador la primera vez).');
+  } else {
+    console.log('AVISO: sin certificado local (.cert/dev.pfx). OAuth necesita HTTPS.');
+  }
+  console.log('Proxy habilitado para /Platform/* y /common/* (Bungie). Solo lectura.');
+  if (SERVER_OAUTH) {
+    console.log(`OAuth de servidor activo (BUNGIE_CLIENT_ID / BUNGIE_API_KEY). Redirect: ${OAUTH_REDIRECT_URI || 'derivado del host de la petición (registra esa URL en Bungie)'}.`);
+  } else {
+    console.log('OAuth local: el navegador envía client_id y API key (modo desarrollo).');
+  }
+  const adminCount = loadAdminIds().size;
+  if (adminCount) {
+    console.log(`Admin: allowlist con ${adminCount} cuenta(s) de Bungie (${ADMINS_FILE} / ADMIN_MEMBERSHIP_IDS).`);
+  } else {
+    console.log(`Admin: allowlist vacía; la primera cuenta de Bungie que conecte será admin (${ADMINS_FILE})${adminBootstrapAllowed() ? '' : ' [bootstrap desactivado]'} .`);
+  }
+});

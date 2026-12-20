@@ -1,0 +1,296 @@
+﻿<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Destiny 2 Build Advisor</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="title-block">
+        <p class="kicker">Destiny 2</p>
+        <h1>Build Advisor</h1>
+      </div>
+      <div class="topbar-right">
+        <label class="compact-toggle">
+          <input type="checkbox" id="compactToggle" />
+          <span>Compacto</span>
+        </label>
+        <button type="button" id="adminOpenBtn" class="btn-small admin-open-btn" hidden>Admin</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="panel panel-controls" aria-labelledby="config-title">
+        <div class="panel-head">
+          <h2 id="config-title">Actividad</h2>
+          <p id="status" class="status" aria-live="polite"></p>
+        </div>
+
+        <div class="form-group">
+          <div class="field">
+            <label for="activitySearch">Buscar actividad</label>
+            <input id="activitySearch" class="text-input" type="search" placeholder="Ej. ocaso, raid, crisol..." autocomplete="off" />
+          </div>
+
+          <div class="field">
+            <label for="activitySelect">Actividad</label>
+            <select id="activitySelect"></select>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label for="variantSelect">Variante</label>
+              <select id="variantSelect"></select>
+            </div>
+            <div class="field">
+              <label for="styleSelect">Prioridad</label>
+              <select id="styleSelect">
+                <option value="balanced">Balanceado</option>
+                <option value="survivability">Supervivencia</option>
+                <option value="dps">Daño (DPS)</option>
+                <option value="adclear">Ad-clear</option>
+                <option value="support">Soporte</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label for="classSelect">Clase</label>
+              <select id="classSelect">
+                <option value="all">Cualquiera</option>
+                <option value="Titán">Titán</option>
+                <option value="Cazador">Cazador</option>
+                <option value="Hechicero">Hechicero</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="subclassSelect">Subclase</label>
+              <select id="subclassSelect">
+                <option value="all">Cualquiera</option>
+                <option value="Solar">Solar</option>
+                <option value="Arco">Arco</option>
+                <option value="Vacío">Vacío</option>
+                <option value="Atadura">Atadura</option>
+                <option value="Estasis">Estasis</option>
+                <option value="Prismática">Prismática</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <div class="label-row">
+            <span id="mods-label" class="field-label">Modificadores</span>
+            <button type="button" id="resetModsBtn" class="text-btn">Restablecer mods</button>
+          </div>
+          <div id="modifiers" class="chips" aria-labelledby="mods-label"></div>
+          <details id="modAddDetails" class="mod-add" hidden>
+            <summary id="modAddSummary">Añadir modificador…</summary>
+            <div class="mod-add-body">
+              <label class="sr-only" for="modSearch">Buscar modificador</label>
+              <input id="modSearch" class="text-input" type="search" placeholder="Buscar modificador…" autocomplete="off" spellcheck="false" />
+              <div id="modOptions" class="mod-options" role="list"></div>
+            </div>
+          </details>
+        </div>
+
+        <details class="disclosure">
+          <summary>
+            <span class="disclosure-title">Tu inventario</span>
+            <span class="disclosure-meta" id="inventoryMeta">Opcional</span>
+          </summary>
+          <div class="disclosure-body">
+            <p id="inventoryHelp" class="help-text">Busca en tu inventario real y selecciona lo que quieres tener en cuenta para las builds. Conéctate con Bungie (abajo) para importarlo (solo lectura).</p>
+            <div id="inventoryTools" class="inv-tools" hidden>
+              <label class="sr-only" for="inventorySearch">Buscar en tu inventario</label>
+              <input id="inventorySearch" class="text-input" type="search" placeholder="Buscar arma, exótico o armadura…" autocomplete="off" spellcheck="false" />
+              <div id="inventoryFilters" class="inv-filters" role="group" aria-label="Filtrar inventario por tipo"></div>
+            </div>
+            <p id="inventorySummary" class="inv-summary" aria-live="polite" hidden></p>
+            <div id="inventory" class="inventory"></div>
+          </div>
+        </details>
+
+        <div class="actions">
+          <button id="resetBtn" class="btn btn-ghost" type="button">Restablecer todo</button>
+        </div>
+
+        <details class="disclosure" id="apiDetails">
+          <summary>
+            <span class="disclosure-title">Datos del juego (Bungie API)</span>
+            <span class="disclosure-meta">Opcional</span>
+          </summary>
+          <div class="disclosure-body">
+            <p class="help-text">Para usar datos reales (modificadores e iconos del manifiesto), ejecuta el servidor local y pega tu API key de Bungie.</p>
+            <div class="field">
+              <label for="apiKeyInput">Bungie API key</label>
+              <input id="apiKeyInput" class="text-input" type="password" placeholder="Pega tu X-API-Key" autocomplete="off" />
+            </div>
+            <div class="api-actions">
+              <button id="loadApiBtn" class="btn-small" type="button">Cargar manifest</button>
+              <button id="clearApiBtn" class="text-btn" type="button">Borrar key</button>
+            </div>
+            <p id="apiStatus" class="help-text api-status" aria-live="polite">Sin conectar. Usando datos de ejemplo.</p>
+
+            <div class="api-sep" aria-hidden="true"></div>
+
+            <p class="help-text">Para importar tu inventario real, conecta tu cuenta de Bungie (OAuth, solo lectura).</p>
+            <div class="field">
+              <label for="oauthClientIdInput">OAuth Client ID</label>
+              <input id="oauthClientIdInput" class="text-input" type="text" inputmode="numeric" placeholder="Ej. 12345 (el de tu app de Bungie)" autocomplete="off" />
+            </div>
+            <div class="api-actions">
+              <button id="connectBtn" class="btn-small" type="button">Conectar con Bungie</button>
+              <button id="importBtn" class="btn-small" type="button" disabled>Importar inventario</button>
+              <button id="disconnectBtn" class="text-btn" type="button">Desconectar</button>
+            </div>
+            <p id="oauthStatus" class="help-text api-status" aria-live="polite">Sin conectar.</p>
+            <p class="help-text api-hint">El redirect registrado en Bungie debe ser <span class="mono">https://127.0.0.1:8787/</span>. Abre la app con esa URL (acepta el aviso de certificado local). Solo lectura: nunca mueve ni equipa nada.</p>
+          </div>
+        </details>
+
+        <p class="safety-note">MVP local. Selección manual, sin leer memoria del juego.</p>
+      </section>
+
+      <section class="panel panel-results" aria-labelledby="results-title">
+        <div class="panel-head results-head">
+          <div>
+            <h2 id="results-title">Builds</h2>
+            <p id="contextPill" class="context"></p>
+          </div>
+          <div class="view-tabs" role="tablist" aria-label="Vista">
+            <button type="button" class="view-tab active" data-view="recommended" role="tab" aria-selected="true">Recomendadas</button>
+            <button type="button" class="view-tab" data-view="saved" role="tab" aria-selected="false">Guardadas</button>
+            <button type="button" class="view-tab" data-view="popular" role="tab" aria-selected="false">Populares</button>
+          </div>
+        </div>
+        <div id="recommendations" class="recommendations" aria-live="polite"></div>
+      </section>
+    </main>
+  </div>
+
+  <div id="adminModal" class="admin-modal" hidden>
+    <div class="admin-backdrop" data-admin-close></div>
+    <div class="admin-dialog" role="dialog" aria-modal="true" aria-labelledby="adminTitle">
+      <div class="admin-head">
+        <div>
+          <p class="admin-kicker" id="adminKicker">Admin</p>
+          <h2 id="adminTitle">Panel de admin</h2>
+        </div>
+        <button type="button" id="adminCloseBtn" class="admin-close" aria-label="Cerrar">×</button>
+      </div>
+
+      <div id="adminLogin" class="admin-login">
+        <p class="admin-help" id="adminGateText">Conecta tu cuenta de Bungie con una cuenta autorizada para administrar builds.</p>
+        <div class="admin-login-row">
+          <button type="button" id="adminConnectBtn" class="btn-small">Conectar con Bungie</button>
+          <button type="button" id="adminRetryBtn" class="btn-small">Reintentar</button>
+        </div>
+        <p id="adminLoginStatus" class="admin-status" aria-live="polite"></p>
+        <p class="admin-hint" id="adminGateHint">El acceso de admin depende de la lista de cuentas de Bungie autorizadas en el servidor (ADMIN_MEMBERSHIP_IDS o .cache/admins.json).</p>
+      </div>
+
+      <div id="adminPanel" class="admin-panel" hidden>
+        <div class="admin-session">
+          <span class="admin-session-label" id="adminSessionLabel">Sesión de admin activa</span>
+          <button type="button" id="adminLogoutBtn" class="text-btn">Salir</button>
+        </div>
+
+        <form id="adminBuildForm" class="admin-form" novalidate>
+          <div class="admin-grid">
+            <div class="field">
+              <label for="abName" id="abNameLabel">Nombre de la build *</label>
+              <input id="abName" class="text-input" type="text" maxlength="80" required autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="abAuthor" id="abAuthorLabel">Autor</label>
+              <input id="abAuthor" class="text-input" type="text" maxlength="60" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="abClass" id="abClassLabel">Clase</label>
+              <select id="abClass">
+                <option value="Cualquiera">Cualquiera</option>
+                <option value="Titán">Titán</option>
+                <option value="Cazador">Cazador</option>
+                <option value="Hechicero">Hechicero</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="abSubclass" id="abSubclassLabel">Subclase</label>
+              <select id="abSubclass">
+                <option value="A elección">A elección</option>
+                <option value="Solar">Solar</option>
+                <option value="Arco">Arco</option>
+                <option value="Vacío">Vacío</option>
+                <option value="Atadura">Atadura</option>
+                <option value="Estasis">Estasis</option>
+                <option value="Prismática">Prismática</option>
+              </select>
+            </div>
+          </div>
+
+          <fieldset class="admin-fieldset">
+            <legend id="abFocusLegend">Enfoque</legend>
+            <div class="admin-checks" id="abFocusChecks"></div>
+          </fieldset>
+
+          <fieldset class="admin-fieldset">
+            <legend id="abTagsLegend">Actividades / etiquetas</legend>
+            <div class="admin-checks" id="abTagsChecks"></div>
+          </fieldset>
+
+          <fieldset class="admin-fieldset">
+            <legend id="abCountersLegend">Campeones / contadores</legend>
+            <div class="admin-checks" id="abCountersChecks"></div>
+          </fieldset>
+
+          <fieldset class="admin-fieldset">
+            <legend id="abRequiredLegend">Equipo clave (requisitos)</legend>
+            <p class="admin-help" id="abRequiredHint">Marca los ítems del catálogo que la build necesita. Se usa para la checklist y “Te falta”.</p>
+            <div class="admin-checks admin-item-checks" id="abRequiredChecks"></div>
+          </fieldset>
+
+          <fieldset class="admin-fieldset">
+            <legend id="abRecommendedLegend">Equipo recomendado (opcional)</legend>
+            <p class="admin-help" id="abRecommendedHint">Opcional: ítems que mejoran la build.</p>
+            <div class="admin-checks admin-item-checks" id="abRecommendedChecks"></div>
+          </fieldset>
+
+          <div class="admin-field-block">
+            <div class="admin-block-head">
+              <span class="field-label" id="abLoadoutLabel">Loadout</span>
+              <button type="button" id="abAddRow" class="text-btn">+ Añadir fila</button>
+            </div>
+            <div id="abLoadoutRows" class="admin-loadout-rows"></div>
+          </div>
+
+          <div class="field">
+            <label for="abWhy" id="abWhyLabel">Por qué funciona (una razón por línea)</label>
+            <textarea id="abWhy" class="text-input admin-textarea" rows="3" maxlength="600"></textarea>
+          </div>
+
+          <div class="admin-form-actions">
+            <button type="submit" id="abSubmit" class="btn-small admin-primary">Publicar build</button>
+            <button type="button" id="abCancelEdit" class="btn-small" hidden>Cancelar edición</button>
+            <span id="abStatus" class="admin-status" aria-live="polite"></span>
+          </div>
+        </form>
+
+        <div class="admin-list-block">
+          <h3 class="admin-subtitle" id="abListTitle">Builds publicadas por admin</h3>
+          <div id="abList" class="admin-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
+
