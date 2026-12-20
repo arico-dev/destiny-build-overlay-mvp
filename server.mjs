@@ -502,6 +502,14 @@ async function initSupabaseStorage() {
         for (const row of (Array.isArray(rows) ? rows : [])) {
           const dec = decryptSession(row?.data_enc);
           if (!dec) continue;
+          // Filas pending:<state> = estados OAuth en curso, no sesiones.
+          if (dec.sid.startsWith('pending:')) {
+            if (Number(row.expires_at) > 0 && Number(row.expires_at) < Date.now()) {
+              await sbDeleteSessionHash(String(row.sid_hash || hashId(dec.sid))).catch(() => {});
+            }
+            continue;
+          }
+          if (!SID_RE.test(dec.sid)) continue;
           sessions.set(dec.sid, dec.session);
           lastSyncedSessions.set(String(row.sid_hash || hashId(dec.sid)), JSON.stringify(dec.session));
           restored++;
@@ -985,7 +993,21 @@ async function handler(req, res) {
       const state = crypto.randomBytes(24).toString('hex');
       // Reutiliza el sid actual solo para poder borrar su sesión anterior en el callback.
       const sid = getSid(req) || newSid();
-      pendingAuth.set(state, { clientId, apiKey, redirectUri, sid, createdAt: Date.now() });
+      const pendingRec = { state, clientId, apiKey, redirectUri, sid, createdAt: Date.now() };
+      pendingAuth.set(state, pendingRec);
+      // En serverless el callback puede caer en otra instancia: guardar también
+      // el estado (cifrado) en Supabase bajo un hash derivado del state.
+      if (sessionsDbActive) {
+        try {
+          await sbUpsertSession('pending:' + state, {
+            accessToken: '',
+            pendingAuth: pendingRec,
+            expiresAt: Date.now() + 15 * 60 * 1000
+          });
+        } catch (e) {
+          console.warn('[oauth] No se pudo guardar el estado en Supabase:', e.message);
+        }
+      }
       setSidCookie(req, res, sid);
       const authUrl = new URL(`${BUNGIE}/en/oauth/authorize`);
       authUrl.searchParams.set('client_id', clientId);
@@ -1011,8 +1033,23 @@ async function handler(req, res) {
       }
       const code = url.searchParams.get('code');
       const state = url.searchParams.get('state');
-      const pending = state ? pendingAuth.get(state) : null;
+      let pending = state ? pendingAuth.get(state) : null;
       if (state) pendingAuth.delete(state);
+      if (state && sessionsDbActive) {
+        try {
+          const pendingHash = hashId('pending:' + state);
+          const rows = await sbRequest(`sessions?sid_hash=eq.${pendingHash}&select=data_enc`);
+          await sbDeleteSessionHash(pendingHash).catch(() => {});
+          if (!pending && Array.isArray(rows) && rows[0]) {
+            const dec = decryptSession(rows[0].data_enc);
+            const pa = dec && dec.session ? dec.session.pendingAuth : null;
+            if (pa && pa.state === state && Date.now() - Number(pa.createdAt || 0) < 15 * 60 * 1000) pending = pa;
+          }
+        } catch (e) {
+          console.warn('[oauth] No se pudo recuperar el estado desde Supabase:', e.message);
+        }
+      }
+      if (pending && pending.sid && getSid(req) !== pending.sid) pending = null;
       if (!code || !pending) {
         res.writeHead(302, { Location: `/?oauth=error&message=${encodeURIComponent('Estado OAuth inválido o caducado. Inténtalo de nuevo.')}` });
         return res.end();
