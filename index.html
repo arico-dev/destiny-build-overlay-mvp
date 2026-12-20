@@ -30,7 +30,10 @@
       <section class="panel panel-controls" aria-labelledby="config-title">
         <div class="panel-head">
           <h2 id="config-title">Actividad</h2>
-          <p id="status" class="status" aria-live="polite"></p>
+          <div class="panel-head-right">
+            <p id="status" class="status" aria-live="polite"></p>
+            <button id="resetBtn" class="text-btn" type="button">Restablecer todo</button>
+          </div>
         </div>
 
         <div class="form-group">
@@ -121,10 +124,6 @@
             <div id="inventory" class="inventory"></div>
           </div>
         </details>
-
-        <div class="actions">
-          <button id="resetBtn" class="btn btn-ghost" type="button">Restablecer todo</button>
-        </div>
 
         <p class="safety-note">Selección manual, sin leer memoria del juego.</p>
       </section>

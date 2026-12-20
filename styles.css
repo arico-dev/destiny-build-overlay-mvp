@@ -132,6 +132,12 @@ h1 {
   color: var(--text-muted);
   min-height: 1.2em;
 }
+.panel-head-right {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-left: auto;
+}
 
 /* Form */
 .form-group {
@@ -429,9 +435,6 @@ summary:focus-visible {
 .inv-noresults { padding: 10px 0; font-size: 13px; }
 
 /* Actions */
-.actions {
-  margin-top: 16px;
-}
 .btn {
   padding: 8px 12px;
   font-size: 13px;
@@ -1490,9 +1493,6 @@ h1 {
 }
 .panel-controls .disclosure-body {
   padding-bottom: 16px;
-}
-.actions {
-  margin-top: 14px;
 }
 .safety-note {
   margin-top: 16px;
