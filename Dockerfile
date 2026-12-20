@@ -5,7 +5,8 @@ ENV NODE_ENV=production HOST=0.0.0.0 PORT=8787 D2_CACHE_DIR=/data
 VOLUME ["/data"]
 
 COPY package.json ./
-COPY index.html styles.css app.js data.js server.mjs ./
+COPY index.html styles.css server.mjs ./
+COPY js ./js
 COPY assets ./assets
 COPY api ./api
 COPY supabase ./supabase

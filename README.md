@@ -23,8 +23,8 @@ La aplicación se ejecuta en Vercel y guarda builds, lista de cuentas autorizada
 
 - `index.html` – UI
 - `styles.css` – estilos
-- `data.js` – catálogo base de actividades, ítems y builds
-- `app.js` – lógica UI, recomendador, manifest, conexión de cuenta e inventario
+- `js/data.js` – catálogo base de actividades, ítems y builds
+- `js/main.js` – lógica UI, recomendador, manifest, conexión de cuenta e inventario
 - `server.mjs` – servidor, proxy de solo lectura a Bungie, sesiones por visitante y API de builds publicadas
 - `api/app.js` – entrada de la función serverless para Vercel
 - `vercel.json` – rewrites y cabeceras de seguridad para el despliegue
