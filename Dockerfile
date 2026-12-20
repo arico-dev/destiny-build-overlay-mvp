@@ -1,4 +1,4 @@
-FROM node:22-alpine
+FROM node:24-alpine
 
 WORKDIR /app
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=8787 D2_CACHE_DIR=/data
