@@ -112,6 +112,7 @@
           </summary>
           <div class="disclosure-body">
             <p id="inventoryHelp" class="help-text">Busca en tu inventario real y selecciona lo que quieres tener en cuenta para las builds. Inicia sesión con Bungie para importarlo (solo lectura).</p>
+            <p id="importProgress" class="help-text import-progress" aria-live="polite" hidden></p>
             <div id="inventoryTools" class="inv-tools" hidden>
               <label class="sr-only" for="inventorySearch">Buscar en tu inventario</label>
               <input id="inventorySearch" class="text-input" type="search" placeholder="Buscar arma, exótico o armadura…" autocomplete="off" spellcheck="false" />
@@ -129,6 +130,10 @@
       </section>
 
       <section class="panel panel-results" aria-labelledby="results-title">
+        <div class="mobile-activity">
+          <label for="activitySelectMini">Actividad</label>
+          <select id="activitySelectMini"></select>
+        </div>
         <div class="panel-head results-head">
           <div>
             <h2 id="results-title">Builds</h2>

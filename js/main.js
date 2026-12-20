@@ -3,6 +3,7 @@
   const appEl = $('app');
   const activitySearch = $('activitySearch');
   const activitySelect = $('activitySelect');
+  const activitySelectMini = $('activitySelectMini');
   const variantSelect = $('variantSelect');
   const modifiersEl = $('modifiers');
   const modAddDetails = $('modAddDetails');
@@ -25,6 +26,7 @@
   const userName = $('userName');
   const authStatus = $('authStatus');
   const importBtn = $('importBtn');
+  const importProgress = $('importProgress');
   const inventoryMeta = $('inventoryMeta');
   const inventoryHelp = $('inventoryHelp');
   const inventoryTools = $('inventoryTools');
@@ -68,6 +70,8 @@
   let adminAuthorized = false;
   let adminGateReason = 'reauth';
   let manifestAutoTried = false;
+  let authToastTimer = null;
+  let importSlowTimer = null;
   const MAX_INV_ROWS = 200;
   // Tipos de ítem de Destiny que sirven para builds: 2 = armadura, 3 = arma.
   // Materiales, consumibles, naves, fantasmas, etc. se excluyen del inventario.
@@ -136,6 +140,7 @@
       oauthRevoked: (name) => `Bungie revocó la autorización (${name}). El token en este navegador ya no sirve: pulsa "Conectar con Bungie" y autoriza de nuevo.`,
       oauthNotConnected: 'No estás conectado. Pulsa "Conectar con Bungie" primero.',
       importing: 'Importando perfil e inventario desde Bungie…',
+      importingSlow: 'Puede tardar la primera importación…',
       oauthOk: (name, n) => `Inventario importado (${name}): ${n} ítems. Se usó para marcar tu inventario.`,
       oauthFail: (m) => `No se pudo importar: ${m}`,
       disconnected: 'Desconectado de Bungie. Se borró el inventario importado de este navegador.',
@@ -296,6 +301,7 @@
       oauthRevoked: (name) => `Bungie revoked authorization (${name}). The token in this browser no longer works: click "Connect with Bungie" and authorize again.`,
       oauthNotConnected: 'Not connected. Click "Connect with Bungie" first.',
       importing: 'Importing profile and inventory from Bungie…',
+      importingSlow: 'The first import can take a while…',
       oauthOk: (name, n) => `Inventory imported (${name}): ${n} items. Used to mark your inventory.`,
       oauthFail: (m) => `Could not import: ${m}`,
       disconnected: 'Disconnected from Bungie. Imported inventory was cleared from this browser.',
@@ -513,6 +519,13 @@
     return Math.max(0, base + (state.liked.has(buildId) && !SYNCED_LIKES.has(buildId) ? 1 : 0));
   }
 
+  // Al iniciar sesión, los likes dados como anónimo pasan a la cuenta.
+  function migrateLocalLikes() {
+    for (const id of [...state.liked]) {
+      if (!SYNCED_LIKES.has(id)) syncLikeToServer(id, true);
+    }
+  }
+
   // Sincroniza el voto con el servidor; si falla queda como favorito local.
   function syncLikeToServer(buildId, liked) {
     try {
@@ -615,9 +628,12 @@
     const list = filtered.length ? filtered : (q ? [] : ACTIVITIES);
     if (!list.length) {
       activitySelect.innerHTML = `<option value="">${escapeHtml(t('noActivity'))}</option>`;
+      if (activitySelectMini) activitySelectMini.innerHTML = activitySelect.innerHTML;
       return;
     }
-    activitySelect.innerHTML = list.map(a => `<option value="${a.id}">${escapeHtml(loc(a.name))}</option>`).join('');
+    const optionsHtml = list.map(a => `<option value="${a.id}">${escapeHtml(loc(a.name))}</option>`).join('');
+    activitySelect.innerHTML = optionsHtml;
+    if (activitySelectMini) activitySelectMini.innerHTML = optionsHtml;
     if (!list.some(a => a.id === state.activityId)) {
       state.activityId = list[0].id;
       const activity = getActivity();
@@ -625,6 +641,7 @@
       state.selectedMods = new Set(activity.defaultModifiers);
     }
     activitySelect.value = state.activityId;
+    if (activitySelectMini) activitySelectMini.value = state.activityId;
   }
 
   function renderVariantOptions() {
@@ -1509,9 +1526,14 @@
   // ---------- Bungie OAuth / inventario real ----------
   function setOauthStatus(msg, isError = false) {
     if (!authStatus) return;
+    if (authToastTimer) { clearTimeout(authToastTimer); authToastTimer = null; }
     authStatus.textContent = msg || '';
     authStatus.hidden = !msg;
     authStatus.classList.toggle('error', !!isError);
+    // Toast sin salto de layout: los avisos no-error se cierran solos.
+    if (msg && !isError) {
+      authToastTimer = setTimeout(() => { authStatus.hidden = true; authToastTimer = null; }, 6000);
+    }
   }
 
   // Login propio en la barra superior: botón de acceso o chip con el usuario.
@@ -1608,6 +1630,7 @@
       applyOAuthStatusToAdmin(data);
       if (data.connected) {
         setOauthStatus(t('oauthReady', data.displayName || 'Guardian'));
+        migrateLocalLikes();
       } else if (data.needsReauth) {
         setOauthStatus(t('oauthExpired', data.displayName || 'Guardian'), true);
       } else {
@@ -1692,10 +1715,29 @@
     saveState();
   }
 
+  function setImportProgress(msg) {
+    if (!importProgress) return;
+    importProgress.textContent = msg || '';
+    importProgress.hidden = !msg;
+  }
+
+  function setInventoryImporting(on) {
+    if (inventoryEl) inventoryEl.classList.toggle('is-importing', !!on);
+    const btn = inventoryEl ? inventoryEl.querySelector('[data-import-now]') : null;
+    if (btn) btn.disabled = !!on;
+  }
+
   async function importInventory() {
     if (notifyOauthProtocolBlock()) return;
     setOauthStatus(t('importing'));
     if (importBtn) importBtn.disabled = true;
+    setImportProgress(t('importing'));
+    setInventoryImporting(true);
+    if (!state.inventory.length && inventoryEl) {
+      inventoryEl.innerHTML = '<div class="inv-skeleton" aria-hidden="true"></div>'.repeat(3);
+    }
+    if (importSlowTimer) clearTimeout(importSlowTimer);
+    importSlowTimer = setTimeout(() => setImportProgress(t('importingSlow')), 8000);
     let imported = false;
     let needsReauth = false;
     try {
@@ -1717,12 +1759,17 @@
       imported = true;
       const name = data?.account?.displayName || data?.displayName || state.bungieProfile?.displayName || 'Guardian';
       setOauthStatus(t('oauthOk', name, state.inventory.length || data?.ownedItems?.length || 0));
+      migrateLocalLikes();
       // El perfil pudo resolver la cuenta de Bungie y aplicar el bootstrap de admin.
       refreshAdminAccess().catch(() => {});
     } catch (err) {
       console.error(err);
       setOauthStatus(t('oauthFail', err.message || err), true);
     } finally {
+      if (importSlowTimer) { clearTimeout(importSlowTimer); importSlowTimer = null; }
+      setImportProgress(null);
+      setInventoryImporting(false);
+      if (!imported) renderInventory();
       // Si Bungie rechazó el token (401) no refrescamos el estado: /status podría
       // seguir diciendo "conectado" y pisar el aviso de reautorización.
       if (!imported && !needsReauth) refreshOAuthStatus().catch(() => {});
@@ -1765,6 +1812,7 @@
     setLabelFor('activitySearch', LANG==='en' ? 'Search activity' : 'Buscar actividad');
     const as = $('activitySearch'); if (as) as.placeholder = (LANG==='en' ? 'E.g. nightfall, raid, crucible...' : 'Ej. ocaso, raid, crisol...');
     setLabelFor('activitySelect', LANG==='en' ? 'Activity' : 'Actividad');
+    setLabelFor('activitySelectMini', LANG==='en' ? 'Activity' : 'Actividad');
     setLabelFor('variantSelect', LANG==='en' ? 'Variant' : 'Variante');
     setLabelFor('styleSelect', LANG==='en' ? 'Priority' : 'Prioridad');
     setOption('#styleSelect','balanced', LANG==='en'?'Balanced':'Balanceado');
@@ -1896,15 +1944,20 @@
     recommend();
   });
 
-  activitySelect.addEventListener('change', () => {
-    state.activityId = activitySelect.value;
+  function onActivitySelectChange(value) {
+    state.activityId = value;
     const activity = getActivity();
     state.variant = variantValue(activity.variants[0]);
     state.selectedMods = new Set(activity.defaultModifiers);
+    activitySelect.value = state.activityId;
+    if (activitySelectMini) activitySelectMini.value = state.activityId;
     renderVariantOptions();
     renderModifiers();
     recommend();
-  });
+  }
+
+  activitySelect.addEventListener('change', () => onActivitySelectChange(activitySelect.value));
+  if (activitySelectMini) activitySelectMini.addEventListener('change', () => onActivitySelectChange(activitySelectMini.value));
 
   variantSelect.addEventListener('change', () => { state.variant = variantSelect.value; recommend(); });
   styleSelect.addEventListener('change', () => { state.style = styleSelect.value; recommend(); });
