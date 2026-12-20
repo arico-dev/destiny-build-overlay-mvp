@@ -1,6 +1,4 @@
-﻿// Datos de ejemplo para el MVP.
-// En una versión real: actividades/modificadores vendrían del manifiesto de Bungie
-// y el inventario del jugador vía Bungie API (OAuth).
+﻿// Catálogo de actividades, modificadores, ítems y builds.
 // Los nombres usan textos oficiales del manifiesto (ES/EN) cuando aplica.
 
 const ACTIVITIES = [
@@ -362,16 +360,4 @@ const BUILDS = [
   }
 ];
 
-// "Popularidad" simulada (en una versión real vendría del backend)
-const COMMUNITY_LIKES = {
-  "titan_strand_banner": 128,
-  "warlock_solar_cenotaph": 96,
-  "hunter_void_omni": 143,
-  "warlock_solar_sunbracers": 84,
-  "hunter_arc_thunder": 57,
-  "hunter_void_gyrfalcon": 72,
-  "titan_solar_loreley": 61,
-  "warlock_stasis_osmiomancy": 39,
-  "pvp_generic_crucible": 45
-};
 

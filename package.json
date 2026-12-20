@@ -1,0 +1,13 @@
+{
+  "name": "destiny-build-advisor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Destiny 2 Build Advisor: selector manual de actividad y builds recomendadas con datos oficiales de Bungie (solo lectura).",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -3,7 +3,8 @@ import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -27,7 +28,15 @@ const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '127.0.0.1';
 const BUNGIE = process.env.BUNGIE_BASE || 'https://www.bungie.net';
 const CERT_DIR = path.join(__dirname, '.cert');
-const CACHE_DIR = process.env.D2_CACHE_DIR ? path.resolve(process.env.D2_CACHE_DIR) : path.join(__dirname, '.cache');
+// En serverless (Vercel) el FS del proyecto es de solo lectura: si la caché
+// preferida no es escribible, se usa el temporal del sistema.
+const CACHE_DIR = (() => {
+  const preferred = process.env.D2_CACHE_DIR ? path.resolve(process.env.D2_CACHE_DIR) : path.join(__dirname, '.cache');
+  try { fs.mkdirSync(preferred, { recursive: true }); return preferred; } catch { /* fallback abajo */ }
+  const fallback = path.join(os.tmpdir(), 'destiny-build-advisor-cache');
+  try { fs.mkdirSync(fallback, { recursive: true }); } catch { /* se intentará al escribir */ }
+  return fallback;
+})();
 const SESSIONS_FILE = path.join(CACHE_DIR, 'sessions.json');
 const BUILDS_FILE = path.join(CACHE_DIR, 'builds.json');
 const ADMINS_FILE = path.join(CACHE_DIR, 'admins.json');
@@ -45,6 +54,20 @@ const SUPABASE_URL = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$
 const SUPABASE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '').trim();
 const SUPABASE_ENABLED = !!(SUPABASE_URL && SUPABASE_KEY);
 let supabaseActive = false;
+let likesActive = false;
+let sessionsDbActive = false;
+// Clave para cifrar los tokens de sesión guardados en Supabase (AES-256-GCM).
+// Sin ella, las sesiones quedan solo en el espejo local del servidor.
+const SESSION_ENCRYPTION_KEY = String(process.env.SESSION_ENCRYPTION_KEY || '').trim();
+let sessionKeyCache = null;
+function getSessionKey() {
+  if (!SESSION_ENCRYPTION_KEY) return null;
+  if (!sessionKeyCache) sessionKeyCache = crypto.createHash('sha256').update(SESSION_ENCRYPTION_KEY).digest();
+  return sessionKeyCache;
+}
+function hashId(value) {
+  return crypto.createHash('sha256').update(String(value)).digest('hex');
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -79,12 +102,104 @@ function loadSessions() {
   return map;
 }
 
-function persistSessions() {
+function writeLocalSessions() {
   fs.mkdirSync(CACHE_DIR, { recursive: true });
   const tmp = SESSIONS_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(sessions), null, 2), 'utf8');
   try { fs.chmodSync(tmp, 0o600); } catch { /* ignorar en sistemas sin permisos POSIX */ }
   fs.renameSync(tmp, SESSIONS_FILE);
+}
+
+// Tokens cifrados en reposo (AES-256-GCM) cuando la sesión vive en Supabase.
+// En BD solo hay sid hasheado + payload cifrado: ni el token ni la cookie en claro.
+function encryptSession(sid, s) {
+  const key = getSessionKey();
+  if (!key) throw new Error('SESSION_ENCRYPTION_KEY no definida');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plain = JSON.stringify({ ...s, _sid: sid });
+  const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), enc]).toString('base64');
+}
+
+function decryptSession(dataEnc) {
+  const key = getSessionKey();
+  if (!key || !dataEnc) return null;
+  try {
+    const buf = Buffer.from(String(dataEnc), 'base64');
+    const iv = buf.subarray(0, 12);
+    const tag = buf.subarray(12, 28);
+    const enc = buf.subarray(28);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
+    const obj = JSON.parse(plain);
+    const sid = obj && typeof obj._sid === 'string' ? obj._sid : null;
+    if (!sid || typeof obj.accessToken !== 'string') return null;
+    delete obj._sid;
+    return { sid, session: obj };
+  } catch { return null; }
+}
+
+// Sincronización con Supabase por diferencias conocidas por esta instancia
+// (seguro en serverless: una instancia nunca borra sesiones de otra).
+const lastSyncedSessions = new Map(); // sidHash -> JSON de la sesión ya guardada
+let sessionSyncTimer = null;
+let sessionSyncPromise = null;
+
+async function syncSessionsToSupabase() {
+  if (!sessionsDbActive) return false;
+  if (sessionSyncPromise) return sessionSyncPromise;
+  sessionSyncPromise = (async () => {
+    const current = new Map();
+    for (const [sid, s] of sessions) current.set(hashId(sid), { sid, s, json: JSON.stringify(s) });
+    for (const [h, cur] of current) {
+      if (lastSyncedSessions.get(h) === cur.json) continue;
+      await sbUpsertSession(cur.sid, cur.s);
+      lastSyncedSessions.set(h, cur.json);
+    }
+    for (const h of [...lastSyncedSessions.keys()]) {
+      if (current.has(h)) continue;
+      await sbDeleteSessionHash(h);
+      lastSyncedSessions.delete(h);
+    }
+    return true;
+  })();
+  try { return await sessionSyncPromise; } finally { sessionSyncPromise = null; }
+}
+
+function scheduleSessionSync() {
+  if (sessionSyncTimer) clearTimeout(sessionSyncTimer);
+  sessionSyncTimer = setTimeout(() => {
+    sessionSyncTimer = null;
+    syncSessionsToSupabase().catch(e => console.warn('[storage] No se pudieron guardar las sesiones en Supabase:', e.message));
+  }, 200);
+  if (typeof sessionSyncTimer.unref === 'function') sessionSyncTimer.unref();
+}
+
+// En serverless otra instancia puede haber creado/cerrado la sesión: se
+// refresca solo la del visitante actual desde BD al empezar cada petición.
+async function refreshSessionFromDb(sid) {
+  if (!sessionsDbActive || !sid) return;
+  try {
+    const h = hashId(sid);
+    const rows = await sbRequest(`sessions?sid_hash=eq.${h}&select=data_enc`);
+    if (Array.isArray(rows) && rows.length) {
+      const dec = decryptSession(rows[0].data_enc);
+      if (dec && dec.sid === sid) {
+        sessions.set(sid, dec.session);
+        lastSyncedSessions.set(h, JSON.stringify(dec.session));
+      }
+    } else if (lastSyncedSessions.has(h)) {
+      sessions.delete(sid);
+      lastSyncedSessions.delete(h);
+    }
+  } catch { /* se sigue con la caché en memoria */ }
+}
+
+function persistSessions() {
+  if (sessionsDbActive) { scheduleSessionSync(); return; }
+  try { writeLocalSessions(); } catch (e) { console.warn('[storage] No se pudo guardar las sesiones locales:', e.message); }
 }
 
 function parseCookies(req) {
@@ -191,6 +306,7 @@ function persistAdminBuilds(list) {
 async function maybeBootstrapAdmin(membershipId) {
   const id = String(membershipId || '').trim();
   if (!id || !adminBootstrapAllowed()) return false;
+  if (supabaseActive) { try { await refreshAdminIdsFromDb(); } catch { /* caché local */ } }
   if (adminIdsCache.size > 0) return false;
   adminIdsCache.add(id);
   try {
@@ -263,6 +379,85 @@ async function sbInsertAdmin(membershipId) {
   });
 }
 
+async function sbUpsertSession(sid, s) {
+  await sbRequest('sessions?on_conflict=sid_hash', {
+    method: 'POST',
+    body: [{ sid_hash: hashId(sid), data_enc: encryptSession(sid, s), expires_at: Number(s?.expiresAt) || 0, updated_at: new Date().toISOString() }],
+    prefer: 'resolution=merge-duplicates,return=minimal'
+  });
+}
+
+async function sbDeleteSessionHash(sidHash) {
+  await sbRequest(`sessions?sid_hash=eq.${encodeURIComponent(sidHash)}`, {
+    method: 'DELETE',
+    prefer: 'return=minimal'
+  });
+}
+
+// Refrescos desde BD (serverless: otra instancia puede haber escrito después
+// de que esta arrancara; la caché en memoria no basta por sí sola).
+async function refreshAdminIdsFromDb() {
+  const rows = await sbRequest('admin_allowlist?select=membership_id');
+  const ids = loadAdminIds();
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const clean = String(r?.membership_id || '').trim();
+    if (clean) ids.add(clean);
+  }
+  adminIdsCache.clear();
+  for (const id of ids) adminIdsCache.add(id);
+  return adminIdsCache;
+}
+
+async function refreshBuildsFromDb() {
+  const rows = await sbRequest('admin_builds?select=data&order=created_at.asc');
+  const builds = (Array.isArray(rows) ? rows : [])
+    .map(r => r?.data)
+    .filter(b => b && typeof b === 'object' && typeof b.id === 'string' && typeof b.name === 'string')
+    .map(b => ({ ...b, source: 'admin' }));
+  adminBuildsCache = builds;
+  return adminBuildsCache;
+}
+
+// Likes compartidos: solo se guarda el hash del votante, nunca su id en claro.
+let likeCountsCache = new Map(); // buildId -> nº de votos
+const likedByVoterCache = new Map(); // voterHash -> Set(buildId)
+
+function rebuildLikes(rows) {
+  likeCountsCache = new Map();
+  likedByVoterCache.clear();
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const buildId = String(r?.build_id || '');
+    const voter = String(r?.voter_hash || '');
+    if (!buildId || !voter) continue;
+    if (!likedByVoterCache.has(voter)) likedByVoterCache.set(voter, new Set());
+    likedByVoterCache.get(voter).add(buildId);
+  }
+  for (const builds of likedByVoterCache.values()) {
+    for (const id of builds) likeCountsCache.set(id, (likeCountsCache.get(id) || 0) + 1);
+  }
+}
+
+async function refreshLikesFromDb() {
+  const rows = await sbRequest('build_likes?select=build_id,voter_hash');
+  rebuildLikes(rows);
+  return likeCountsCache;
+}
+
+async function sbSetLike(buildId, voterHash, liked) {
+  if (liked) {
+    await sbRequest('build_likes?on_conflict=build_id,voter_hash', {
+      method: 'POST',
+      body: [{ build_id: buildId, voter_hash: voterHash }],
+      prefer: 'resolution=ignore-duplicates,return=minimal'
+    });
+  } else {
+    await sbRequest(`build_likes?build_id=eq.${encodeURIComponent(buildId)}&voter_hash=eq.${encodeURIComponent(voterHash)}`, {
+      method: 'DELETE',
+      prefer: 'return=minimal'
+    });
+  }
+}
+
 // Precarga al arrancar: si las tablas existen, Supabase manda (con unión de la
 // allowlist local); si está vacío, siembra desde el espejo local. Si falla,
 // se sigue con el espejo local sin romper la app.
@@ -291,7 +486,39 @@ async function initSupabaseStorage() {
       if (!remoteAdmins.has(id)) await sbInsertAdmin(id);
     }
     supabaseActive = true;
-    console.log(`[storage] Supabase activo: ${adminBuildsCache.length} build(s), ${adminIdsCache.size} admin(s) en allowlist.`);
+    // Likes: si la tabla aún no existe, builds/admins siguen funcionando.
+    try {
+      await refreshLikesFromDb();
+      likesActive = true;
+    } catch (e) {
+      likesActive = false;
+      console.warn('[storage] Likes no disponibles (¿falta ejecutar el SQL actualizado?):', e.message);
+    }
+    // Sesiones cifradas en Supabase: requieren clave propia y la tabla sessions.
+    if (getSessionKey()) {
+      try {
+        const rows = await sbRequest('sessions?select=sid_hash,data_enc,expires_at');
+        let restored = 0;
+        for (const row of (Array.isArray(rows) ? rows : [])) {
+          const dec = decryptSession(row?.data_enc);
+          if (!dec) continue;
+          sessions.set(dec.sid, dec.session);
+          lastSyncedSessions.set(String(row.sid_hash || hashId(dec.sid)), JSON.stringify(dec.session));
+          restored++;
+        }
+        pruneSessions();
+        sessionsDbActive = true;
+        await syncSessionsToSupabase();
+        console.log(`[storage] Sesiones en Supabase (cifradas): ${restored} restaurada(s).`);
+      } catch (e) {
+        sessionsDbActive = false;
+        console.warn('[storage] Sesiones en Supabase no disponibles, usando espejo local:', e.message);
+      }
+    } else {
+      console.warn('[storage] SESSION_ENCRYPTION_KEY no definida: sesiones solo en el espejo local del servidor.');
+    }
+    const totalLikes = [...likeCountsCache.values()].reduce((a, n) => a + n, 0);
+    console.log(`[storage] Supabase activo: ${adminBuildsCache.length} build(s), ${adminIdsCache.size} admin(s), ${likesActive ? totalLikes + ' like(s)' : 'likes no activos'}, sesiones ${sessionsDbActive ? 'en Supabase (cifradas)' : 'locales'}.`);
     return true;
   } catch (e) {
     console.warn('[storage] Supabase no disponible, usando .cache local:', e.message);
@@ -548,6 +775,7 @@ async function getAdminAuth(req) {
   if (!s.membershipId) {
     return { ok: false, status: 401, error: 'reauth', message: 'No se pudo verificar tu cuenta de Bungie. Vuelve a conectar.' };
   }
+  if (supabaseActive) { try { await refreshAdminIdsFromDb(); } catch { /* caché local */ } }
   if (!isAdminMembership(s.membershipId)) {
     return { ok: false, status: 403, error: 'forbidden', message: 'Esta cuenta de Bungie no tiene permiso de administrador.' };
   }
@@ -666,11 +894,53 @@ async function getItemIndex(apiKey) {
   return index;
 }
 
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' https://www.bungie.net data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'same-origin',
+  'X-Frame-Options': 'DENY',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+};
+
+function applySecurityHeaders(res) {
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    try { res.setHeader(k, v); } catch { /* respuesta ya enviada */ }
+  }
+}
+
+// Identidad del votante para likes: cuenta conectada o cookie anónima, siempre
+// hasheada (en BD nunca va el membershipId ni el sid en claro).
+function getVoterHash(req, res) {
+  const sid = getSid(req);
+  const s = sid ? sessions.get(sid) : null;
+  if (s && isSessionActive(s) && s.membershipId) return hashId('m:' + s.membershipId);
+  if (sid) return hashId('a:' + sid);
+  const freshSid = newSid();
+  if (res) setSidCookie(req, res, freshSid);
+  return hashId('a:' + freshSid);
+}
+
 // ---------- HTTP(S) request handler ----------
 async function handler(req, res) {
   try {
+    applySecurityHeaders(res);
     const url = new URL(req.url, `https://${HOST}:${PORT}`);
     const pathname = url.pathname;
+
+    // En serverless, la sesión puede vivir en otra instancia: refrescar solo
+    // la del visitante actual antes de despachar la API.
+    if (pathname.startsWith('/api/') && sessionsDbActive) {
+      const sid0 = getSid(req);
+      if (sid0) await refreshSessionFromDb(sid0);
+    }
+
+    // ---- Health (para plataformas de despliegue): sin datos sensibles ----
+    if (pathname === '/healthz' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        ok: true,
+        storage: { supabase: supabaseActive, likes: likesActive, sessionsDb: sessionsDbActive }
+      });
+    }
 
     // ---- OAuth: start ----
     if (pathname === '/api/oauth/start' && req.method === 'POST') {
@@ -775,6 +1045,7 @@ async function handler(req, res) {
         sessions.set(sid, fresh);
         pruneSessions();
         persistSessions();
+        if (sessionsDbActive) { try { await syncSessionsToSupabase(); } catch { /* se reintenta en el siguiente guardado */ } }
         setSidCookie(req, res, sid);
         res.writeHead(302, { Location: '/?oauth=ok' });
         return res.end();
@@ -797,6 +1068,7 @@ async function handler(req, res) {
       }
       const hasSession = !!s;
       const expired = hasSession && !active;
+      if (active && supabaseActive) { try { await refreshAdminIdsFromDb(); } catch { /* caché local */ } }
       return sendJson(res, 200, {
         connected: active,
         expired,
@@ -816,13 +1088,59 @@ async function handler(req, res) {
       const sid = getSid(req);
       if (sid) sessions.delete(sid);
       persistSessions();
+      if (sessionsDbActive) { try { await syncSessionsToSupabase(); } catch { /* se reintenta en el siguiente guardado */ } }
       setSidCookie(req, res, '', true);
       return sendJson(res, 200, { ok: true });
     }
 
-    // ---- Builds publicadas por admin (lectura pública) ----
+    // ---- Builds publicadas por admin (lectura pública) + likes compartidos ----
     if (pathname === '/api/builds' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, builds: loadAdminBuilds() });
+      if (supabaseActive) {
+        try { await refreshBuildsFromDb(); } catch (e) { console.warn('[storage] GET builds desde Supabase:', e.message); }
+      }
+      if (likesActive) {
+        try { await refreshLikesFromDb(); }
+        catch (e) { likesActive = false; console.warn('[storage] GET likes desde Supabase:', e.message); }
+      }
+      const voterHash = likesActive ? getVoterHash(req, null) : null;
+      return sendJson(res, 200, {
+        ok: true,
+        builds: loadAdminBuilds(),
+        likeCounts: likesActive ? Object.fromEntries(likeCountsCache) : {},
+        likedIds: voterHash ? [...(likedByVoterCache.get(voterHash) || [])] : []
+      });
+    }
+
+    // ---- Like/unlike de build: un voto por visitante (hash), conteo real ----
+    if (pathname === '/api/likes' && req.method === 'POST') {
+      if (!isSameOriginRequest(req)) {
+        return sendJson(res, 403, { error: 'origin', message: 'Origen no permitido.' });
+      }
+      let body;
+      try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: 'bad_request', message: e.message }); }
+      const buildId = String(body.buildId || '').trim();
+      const liked = body.liked === true;
+      if (!/^[a-z0-9_-]{1,80}$/i.test(buildId) || typeof body.liked !== 'boolean') {
+        return sendJson(res, 400, { error: 'validation', message: 'Falta buildId o liked.' });
+      }
+      if (!likesActive) {
+        return sendJson(res, 501, { error: 'likes_unavailable', message: 'Los likes no están disponibles en este servidor.' });
+      }
+      const voterHash = getVoterHash(req, res);
+      try {
+        await sbSetLike(buildId, voterHash, liked);
+      } catch (e) {
+        console.error('[storage] POST like en Supabase:', e.message);
+        return sendJson(res, 500, { error: 'storage', message: 'No se pudo guardar el like.' });
+      }
+      // Recalcular el conteo de esta build desde la caché actualizada.
+      if (!likedByVoterCache.has(voterHash)) likedByVoterCache.set(voterHash, new Set());
+      const mine = likedByVoterCache.get(voterHash);
+      if (liked) mine.add(buildId); else mine.delete(buildId);
+      let count = 0;
+      for (const set of likedByVoterCache.values()) if (set.has(buildId)) count++;
+      likeCountsCache.set(buildId, count);
+      return sendJson(res, 200, { ok: true, buildId, liked, likes: count });
     }
 
     // ---- Admin: CRUD de builds (sesión OAuth activa + membershipId en allowlist) ----
@@ -836,6 +1154,10 @@ async function handler(req, res) {
       if (!auth.ok) return sendJson(res, auth.status, { error: auth.error, message: auth.message });
       if (req.method !== 'GET' && !isSameOriginRequest(req)) {
         return sendJson(res, 403, { error: 'origin', message: 'Origen no permitido.' });
+      }
+      if (supabaseActive) {
+        try { await refreshBuildsFromDb(); }
+        catch (e) { console.warn('[storage] Admin builds desde Supabase:', e.message); }
       }
       const list = loadAdminBuilds();
       if (pathname === '/api/admin/builds' && req.method === 'POST') {
@@ -1093,8 +1415,18 @@ async function handler(req, res) {
   }
 }
 
+export default handler;
+
 // Precarga de Supabase (si está configurado) antes de escuchar; con fallback local.
+// En Vercel este módulo se importa como función serverless: precarga al arrancar
+// en frío y no se abre ningún puerto (ver isMainModule abajo).
 await initSupabaseStorage();
+
+const isMainModule = (() => {
+  try {
+    return !!process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+  } catch { return false; }
+})();
 
 // ---------- Start server (HTTPS if dev cert exists, else HTTP fallback) ----------
 const pfxPath = path.join(CERT_DIR, 'dev.pfx');
@@ -1116,8 +1448,8 @@ if (!server) {
   server = http.createServer(handler);
 }
 
-server.listen(PORT, HOST, () => {
-  console.log(`Destiny Build Advisor MVP: ${scheme}://${HOST}:${PORT}/`);
+if (isMainModule) server.listen(PORT, HOST, () => {
+  console.log(`Destiny Build Advisor: ${scheme}://${HOST}:${PORT}/`);
   if (scheme === 'https') {
     console.log('HTTPS activo con certificado autofirmado local (acepta el aviso del navegador la primera vez).');
   } else {
@@ -1135,4 +1467,11 @@ server.listen(PORT, HOST, () => {
   } else {
     console.log(`Admin: allowlist vacía; la primera cuenta de Bungie que conecte será admin (${ADMINS_FILE})${adminBootstrapAllowed() ? '' : ' [bootstrap desactivado]'} .`);
   }
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    const t = setTimeout(() => process.exit(0), 10000);
+    if (typeof t.unref === 'function') t.unref();
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 });

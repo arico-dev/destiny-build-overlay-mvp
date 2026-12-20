@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+.cache
+.cert
+*.log
+*.bak
+*.bak2
+node_modules
+.vercel

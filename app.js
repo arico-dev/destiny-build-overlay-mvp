@@ -85,7 +85,7 @@
       any: 'Cualquiera', all: 'Todo',
       noResults: 'No hay recomendaciones para esta selección.',
       savedEmpty: 'No tienes builds guardadas. Marca "Me gusta" en una build para guardarla aquí.',
-      noBuildsFor: (f) => `No hay builds de ejemplo para ${f} con esta selección. Prueba con "Cualquiera".`,
+      noBuildsFor: (f) => `No hay builds para ${f} con esta selección. Prueba con "Cualquiera".`,
       updated: 'Actualizado',
       recommended: 'Recomendadas', savedTab: 'Guardadas', popularTab: 'Populares',
       contextMods: (n) => `${n} modificador(es)`,
@@ -114,12 +114,12 @@
       metaConnected: (n) => `Conectado · ${n} ítems`,
       metaOptional: 'Opcional',
       connectBungie: 'Conectar con Bungie',
-      apiNoKey: 'Sin conectar. Usando datos de ejemplo.',
+      apiNoKey: 'Sin conexión con Bungie. Mostrando el catálogo.',
       apiKeySaved: 'API key guardada. Cargando manifest…',
       apiKeyMissing: 'Pega tu API key de Bungie para cargar el manifest.',
       apiKeyMissingOauth: 'Pega tu API key de Bungie antes de conectar con OAuth.',
       apiLoaded: (n) => `Manifest cargado (${n} modificadores disponibles para añadir).`,
-      apiRemoved: 'API key borrada. Usando datos de ejemplo.',
+      apiRemoved: 'API key borrada. Mostrando el catálogo.',
       modsAdd: 'Añadir modificador…',
       modsSearch: 'Buscar modificador…',
       modsNoMore: 'No hay más modificadores para añadir.',
@@ -152,7 +152,7 @@
       noMods: 'No hay modificadores para esta actividad.',
       mods: 'Modificadores',
       real: 'Datos reales (Bungie)',
-      example: 'Datos de ejemplo',
+      example: 'Catálogo',
       unknown: 'Desconocido',
       and: 'y',
       youLackLabel: '(te falta)',
@@ -244,7 +244,7 @@
       any: 'Any', all: 'All',
       noResults: 'No recommendations for this selection.',
       savedEmpty: 'You have no saved builds. Click "Like" on a build to save it here.',
-      noBuildsFor: (f) => `No sample builds for ${f} with this selection. Try "Any".`,
+      noBuildsFor: (f) => `No builds for ${f} with this selection. Try "Any".`,
       updated: 'Updated',
       recommended: 'Recommended', savedTab: 'Saved', popularTab: 'Popular',
       contextMods: (n) => `${n} modifier(s)`,
@@ -273,12 +273,12 @@
       metaConnected: (n) => `Connected · ${n} items`,
       metaOptional: 'Optional',
       connectBungie: 'Connect with Bungie',
-      apiNoKey: 'Not connected. Using sample data.',
+      apiNoKey: 'Not connected to Bungie. Showing the catalog.',
       apiKeySaved: 'API key saved. Loading manifest…',
       apiKeyMissing: 'Paste your Bungie API key to load the manifest.',
       apiKeyMissingOauth: 'Paste your Bungie API key before connecting with OAuth.',
       apiLoaded: (n) => `Manifest loaded (${n} modifiers available to add).`,
-      apiRemoved: 'API key removed. Using sample data.',
+      apiRemoved: 'API key removed. Showing the catalog.',
       modsAdd: 'Add modifier…',
       modsSearch: 'Search modifier…',
       modsNoMore: 'No more modifiers to add.',
@@ -311,7 +311,7 @@
       noMods: 'No modifiers for this activity.',
       mods: 'Modifiers',
       real: 'Real data (Bungie)',
-      example: 'Sample data',
+      example: 'Catalog',
       unknown: 'Unknown',
       and: 'and',
       youLackLabel: '(missing)',
@@ -475,6 +475,10 @@
   let MANIFEST_MODS = [];
   // Builds publicadas desde el panel de admin (se cargan de /api/builds).
   let ADMIN_BUILDS = [];
+  // Likes compartidos del servidor: conteos por build y votos ya sincronizados
+  // de este visitante (los likes locales sin sincronizar suman +1 al mostrar).
+  let SERVER_LIKE_COUNTS = {};
+  const SYNCED_LIKES = new Set();
   let adminEditingId = null;
 
   const state = {
@@ -509,7 +513,28 @@
   // Catálogo base + builds publicadas por admin.
   function allBuilds() { return ADMIN_BUILDS.length ? ADMIN_BUILDS.concat(BUILDS) : BUILDS; }
   function getActivity() { return byId(ACTIVITIES, state.activityId) || ACTIVITIES[0]; }
-  function getLikes(buildId) { return (COMMUNITY_LIKES[buildId] || 0) + (state.liked.has(buildId) ? 1 : 0); }
+  function getLikes(buildId) {
+    const base = Object.prototype.hasOwnProperty.call(SERVER_LIKE_COUNTS, buildId) ? SERVER_LIKE_COUNTS[buildId] : 0;
+    return Math.max(0, base + (state.liked.has(buildId) && !SYNCED_LIKES.has(buildId) ? 1 : 0));
+  }
+
+  // Sincroniza el voto con el servidor; si falla queda como favorito local.
+  function syncLikeToServer(buildId, liked) {
+    try {
+      fetch('/api/likes', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ buildId, liked })
+      }).then(async (res) => {
+        if (!res.ok) return;
+        const d = await res.json().catch(() => null);
+        if (d && typeof d.likes === 'number') {
+          SERVER_LIKE_COUNTS[buildId] = d.likes;
+          if (d.liked) SYNCED_LIKES.add(buildId); else SYNCED_LIKES.delete(buildId);
+        }
+      }).catch(() => { /* favorito local */ });
+    } catch { /* favorito local */ }
+  }
 
   function saveState() {
     try {
@@ -1834,7 +1859,7 @@
       : 'El redirect registrado en Bungie debe ser <span class="mono">https://127.0.0.1:8787/</span>. Abre la app con esa URL (acepta el aviso de certificado local). Solo lectura: nunca mueve ni equipa nada.');
 
     const safety = document.querySelector('.safety-note');
-    if (safety) safety.textContent = (LANG==='en' ? 'Local MVP. Manual selection, no game memory reading.' : 'MVP local. Selección manual, sin leer memoria del juego.');
+    if (safety) safety.textContent = (LANG==='en' ? 'Manual selection, no game memory reading.' : 'Selección manual, sin leer memoria del juego.');
 
     // Admin modal
     if (adminOpenBtn) adminOpenBtn.textContent = t('adminBtn');
@@ -1978,7 +2003,9 @@
       e.preventDefault();
       e.stopPropagation();
       const id = likeBtn.dataset.like;
-      if (state.liked.has(id)) state.liked.delete(id); else state.liked.add(id);
+      const nowLiked = !state.liked.has(id);
+      if (nowLiked) state.liked.add(id); else state.liked.delete(id);
+      syncLikeToServer(id, nowLiked);
       recommend();
       return;
     }
@@ -2094,6 +2121,19 @@
       ADMIN_BUILDS = data.builds
         .filter(b => b && typeof b === 'object' && typeof b.id === 'string' && typeof b.name === 'string')
         .map(normalizeAdminBuildClient);
+      if (data.likeCounts && typeof data.likeCounts === 'object' && !Array.isArray(data.likeCounts)) {
+        SERVER_LIKE_COUNTS = {};
+        for (const [id, n] of Object.entries(data.likeCounts)) {
+          const num = Number(n);
+          if (typeof id === 'string' && id && Number.isFinite(num) && num >= 0) SERVER_LIKE_COUNTS[id] = Math.floor(num);
+        }
+        SYNCED_LIKES.clear();
+        if (Array.isArray(data.likedIds)) {
+          for (const id of data.likedIds) {
+            if (typeof id === 'string' && id) { state.liked.add(id); SYNCED_LIKES.add(id); }
+          }
+        }
+      }
       return true;
     } catch {
       return false;
