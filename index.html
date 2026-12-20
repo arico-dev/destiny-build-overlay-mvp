@@ -19,9 +19,16 @@
           <input type="checkbox" id="compactToggle" />
           <span>Compacto</span>
         </label>
+        <button type="button" id="loginBtn" class="btn-small">Iniciar sesión</button>
+        <span id="userChip" class="user-chip" hidden>
+          <span id="userName" class="user-name"></span>
+          <button type="button" id="logoutBtn" class="btn-small">Cerrar sesión</button>
+        </span>
         <button type="button" id="adminOpenBtn" class="btn-small admin-open-btn" hidden>Admin</button>
       </div>
     </header>
+
+    <p id="authStatus" class="help-text api-status auth-status" aria-live="polite" hidden></p>
 
     <main class="layout">
       <section class="panel panel-controls" aria-labelledby="config-title">
@@ -105,11 +112,14 @@
             <span class="disclosure-meta" id="inventoryMeta">Opcional</span>
           </summary>
           <div class="disclosure-body">
-            <p id="inventoryHelp" class="help-text">Busca en tu inventario real y selecciona lo que quieres tener en cuenta para las builds. Conéctate con Bungie (abajo) para importarlo (solo lectura).</p>
+            <p id="inventoryHelp" class="help-text">Busca en tu inventario real y selecciona lo que quieres tener en cuenta para las builds. Inicia sesión con Bungie para importarlo (solo lectura).</p>
             <div id="inventoryTools" class="inv-tools" hidden>
               <label class="sr-only" for="inventorySearch">Buscar en tu inventario</label>
               <input id="inventorySearch" class="text-input" type="search" placeholder="Buscar arma, exótico o armadura…" autocomplete="off" spellcheck="false" />
               <div id="inventoryFilters" class="inv-filters" role="group" aria-label="Filtrar inventario por tipo"></div>
+              <div class="api-actions">
+                <button id="importBtn" class="btn-small" type="button" disabled>Importar inventario</button>
+              </div>
             </div>
             <p id="inventorySummary" class="inv-summary" aria-live="polite" hidden></p>
             <div id="inventory" class="inventory"></div>
@@ -119,40 +129,6 @@
         <div class="actions">
           <button id="resetBtn" class="btn btn-ghost" type="button">Restablecer todo</button>
         </div>
-
-        <details class="disclosure" id="apiDetails">
-          <summary>
-            <span class="disclosure-title">Datos del juego (Bungie API)</span>
-            <span class="disclosure-meta">Opcional</span>
-          </summary>
-          <div class="disclosure-body">
-            <p class="help-text">Para usar datos reales (modificadores e iconos del manifiesto), ejecuta el servidor local y pega tu API key de Bungie.</p>
-            <div class="field">
-              <label for="apiKeyInput">Bungie API key</label>
-              <input id="apiKeyInput" class="text-input" type="password" placeholder="Pega tu X-API-Key" autocomplete="off" />
-            </div>
-            <div class="api-actions">
-              <button id="loadApiBtn" class="btn-small" type="button">Cargar manifest</button>
-              <button id="clearApiBtn" class="text-btn" type="button">Borrar key</button>
-            </div>
-            <p id="apiStatus" class="help-text api-status" aria-live="polite">Sin conexión con Bungie. Mostrando el catálogo.</p>
-
-            <div class="api-sep" aria-hidden="true"></div>
-
-            <p class="help-text">Para importar tu inventario real, conecta tu cuenta de Bungie (OAuth, solo lectura).</p>
-            <div class="field">
-              <label for="oauthClientIdInput">OAuth Client ID</label>
-              <input id="oauthClientIdInput" class="text-input" type="text" inputmode="numeric" placeholder="Ej. 12345 (el de tu app de Bungie)" autocomplete="off" />
-            </div>
-            <div class="api-actions">
-              <button id="connectBtn" class="btn-small" type="button">Conectar con Bungie</button>
-              <button id="importBtn" class="btn-small" type="button" disabled>Importar inventario</button>
-              <button id="disconnectBtn" class="text-btn" type="button">Desconectar</button>
-            </div>
-            <p id="oauthStatus" class="help-text api-status" aria-live="polite">Sin conectar.</p>
-            <p class="help-text api-hint">El redirect registrado en Bungie debe ser <span class="mono">https://127.0.0.1:8787/</span>. Abre la app con esa URL (acepta el aviso de certificado local). Solo lectura: nunca mueve ni equipa nada.</p>
-          </div>
-        </details>
 
         <p class="safety-note">Selección manual, sin leer memoria del juego.</p>
       </section>

@@ -20,22 +20,18 @@
   const contextPill = $('contextPill');
   const compactToggle = $('compactToggle');
   const viewTabs = Array.from(document.querySelectorAll('[data-view]'));
-  const apiKeyInput = $('apiKeyInput');
-  const loadApiBtn = $('loadApiBtn');
-  const clearApiBtn = $('clearApiBtn');
-  const apiStatus = $('apiStatus');
-  const oauthClientIdInput = $('oauthClientIdInput');
-  const connectBtn = $('connectBtn');
+  const loginBtn = $('loginBtn');
+  const logoutBtn = $('logoutBtn');
+  const userChip = $('userChip');
+  const userName = $('userName');
+  const authStatus = $('authStatus');
   const importBtn = $('importBtn');
-  const disconnectBtn = $('disconnectBtn');
-  const oauthStatus = $('oauthStatus');
   const inventoryMeta = $('inventoryMeta');
   const inventoryHelp = $('inventoryHelp');
   const inventoryTools = $('inventoryTools');
   const inventorySearch = $('inventorySearch');
   const inventoryFilters = $('inventoryFilters');
   const inventorySummary = $('inventorySummary');
-  const apiDetails = $('apiDetails');
   // Admin: publicar builds
   const adminOpenBtn = $('adminOpenBtn');
   const adminModal = $('adminModal');
@@ -67,8 +63,6 @@
   const abList = $('abList');
 
   const STORAGE_KEY = 'd2-build-advisor-mvp-v2';
-  const API_KEY_STORAGE = 'd2-bungie-api-key';
-  const CLIENT_ID_STORAGE = 'd2-bungie-client-id';
 
   // Config que anuncia el servidor (credenciales OAuth/API key en entorno) y estado de admin.
   let SERVER_CONFIG = { oauth: false, apiKey: false };
@@ -114,6 +108,7 @@
       metaConnected: (n) => `Conectado · ${n} ítems`,
       metaOptional: 'Opcional',
       connectBungie: 'Conectar con Bungie',
+      login: 'Iniciar sesión', logout: 'Cerrar sesión',
       apiNoKey: 'Sin conexión con Bungie. Mostrando el catálogo.',
       apiKeySaved: 'API key guardada. Cargando manifest…',
       apiKeyMissing: 'Pega tu API key de Bungie para cargar el manifest.',
@@ -194,7 +189,7 @@
       adminGateForbidden: 'Esta cuenta de Bungie no tiene permiso de administrador.',
       adminGateError: 'No se pudo comprobar la sesión de admin. Inténtalo de nuevo.',
       adminGateHint: 'El acceso de admin depende de la lista de cuentas de Bungie autorizadas en el servidor (ADMIN_MEMBERSHIP_IDS o .cache/admins.json).',
-      adminConnect: 'Conectar con Bungie',
+      adminConnect: 'Iniciar sesión',
       adminRetry: 'Reintentar',
       adminChecking: 'Comprobando sesión de admin…',
       adminSession: 'Sesión de admin activa',
@@ -273,6 +268,7 @@
       metaConnected: (n) => `Connected · ${n} items`,
       metaOptional: 'Optional',
       connectBungie: 'Connect with Bungie',
+      login: 'Log in', logout: 'Log out',
       apiNoKey: 'Not connected to Bungie. Showing the catalog.',
       apiKeySaved: 'API key saved. Loading manifest…',
       apiKeyMissing: 'Paste your Bungie API key to load the manifest.',
@@ -353,7 +349,7 @@
       adminGateForbidden: 'This Bungie account does not have admin permission.',
       adminGateError: 'Could not check the admin session. Please try again.',
       adminGateHint: 'Admin access depends on the list of authorized Bungie accounts on the server (ADMIN_MEMBERSHIP_IDS or .cache/admins.json).',
-      adminConnect: 'Connect with Bungie',
+      adminConnect: 'Log in',
       adminRetry: 'Retry',
       adminChecking: 'Checking admin session…',
       adminSession: 'Admin session active',
@@ -848,7 +844,7 @@
         <div class="inv-empty">
           <p class="inv-empty-title">${escapeHtml(t('invNone'))}</p>
           <p class="inv-empty-text">${escapeHtml(t('invImport'))}</p>
-          ${connected ? `<button type="button" class="btn-small" data-import-now>${escapeHtml(t('invImportBtn'))}</button>` : `<button type="button" class="btn-small" data-open-oauth>${escapeHtml(t('connectBungie') || (LANG==='en'?'Connect with Bungie':'Conectar con Bungie'))}</button>`}
+          ${connected ? `<button type="button" class="btn-small" data-import-now>${escapeHtml(t('invImportBtn'))}</button>` : `<button type="button" class="btn-small" data-open-oauth>${escapeHtml(t('login'))}</button>`}
         </div>`;
       return;
     }
@@ -1449,32 +1445,13 @@
   }
   function escapeAttr(str) { return escapeHtml(str).replace(/`/g, '&#96;'); }
 
-  function getSavedApiKey() { return localStorage.getItem(API_KEY_STORAGE) || ''; }
-  function setSavedApiKey(v) {
-    if (v) localStorage.setItem(API_KEY_STORAGE, v);
-    else localStorage.removeItem(API_KEY_STORAGE);
-  }
-  function getSavedClientId() { return localStorage.getItem(CLIENT_ID_STORAGE) || ''; }
-  function setSavedClientId(v) {
-    const clean = String(v || '').trim();
-    if (clean) localStorage.setItem(CLIENT_ID_STORAGE, clean);
-    else localStorage.removeItem(CLIENT_ID_STORAGE);
-  }
-
   async function loadRealModifiers() {
-    const typedKey = (apiKeyInput?.value || '').trim();
-    // En modo servidor la API key puede estar solo en el entorno del servidor.
-    if (!typedKey && !SERVER_CONFIG.apiKey) {
-      setApiStatus(t('apiKeyMissing'), true);
-      return;
-    }
-    if (typedKey) setSavedApiKey(typedKey);
-    setApiStatus(t('loadingManifest'));
-
+    // El manifest se carga solo, con la API key del entorno del servidor.
+    if (manifestAutoTried || !SERVER_CONFIG.apiKey) return;
+    manifestAutoTried = true;
     try {
       const params = new URLSearchParams();
       params.set('lang', LANG === 'en' ? 'en' : 'es');
-      if (typedKey) params.set('apiKey', typedKey);
       const res = await fetch(`/api/manifest/modifiers?${params.toString()}`);
       const ct = res.headers.get('content-type') || '';
       if (!ct.includes('application/json')) {
@@ -1501,17 +1478,9 @@
       state.modSearch = '';
       renderModifiers();
       recommend();
-      setApiStatus(t('apiLoaded', MANIFEST_MODS.length));
     } catch (err) {
       console.error(err);
-      setApiStatus(t('apiCouldNotLoad', err.message || String(err)), true);
     }
-  }
-
-  function setApiStatus(msg, isError = false) {
-    if (!apiStatus) return;
-    apiStatus.textContent = msg;
-    apiStatus.classList.toggle('error', !!isError);
   }
 
   function guessModTag(name) {
@@ -1539,9 +1508,18 @@
 
   // ---------- Bungie OAuth / inventario real ----------
   function setOauthStatus(msg, isError = false) {
-    if (!oauthStatus) return;
-    oauthStatus.textContent = msg;
-    oauthStatus.classList.toggle('error', !!isError);
+    if (!authStatus) return;
+    authStatus.textContent = msg || '';
+    authStatus.hidden = !msg;
+    authStatus.classList.toggle('error', !!isError);
+  }
+
+  // Login propio en la barra superior: botón de acceso o chip con el usuario.
+  function updateAuthUI(data) {
+    const connected = !!(data && data.connected);
+    if (loginBtn) loginBtn.hidden = connected;
+    if (userChip) userChip.hidden = !connected;
+    if (userName) userName.textContent = connected ? (data.displayName || 'Guardian') : '';
   }
 
   function isLocalHttpOrigin() {
@@ -1585,6 +1563,7 @@
     else if (!data.connected) adminGateReason = 'reauth';
     else if (!data.isAdmin) adminGateReason = 'forbidden';
     else adminGateReason = '';
+    updateAuthUI(data);
     if (adminOpenBtn) adminOpenBtn.hidden = !authorized;
     if (adminGateText) adminGateText.textContent = adminGateMessage(adminGateReason);
     // Si el panel estaba abierto y la sesión dejó de ser de admin (p. ej. caducó
@@ -1631,11 +1610,8 @@
         setOauthStatus(t('oauthReady', data.displayName || 'Guardian'));
       } else if (data.needsReauth) {
         setOauthStatus(t('oauthExpired', data.displayName || 'Guardian'), true);
-      } else if (SERVER_CONFIG.oauth) {
-        setOauthStatus(t('oauthServerReady'));
       } else {
-        const hasClient = !!(oauthClientIdInput?.value || '').trim();
-        setOauthStatus(hasClient ? t('oauthNoSession') : t('oauthNeedId'));
+        setOauthStatus('');
       }
       return data;
     } catch (err) {
@@ -1652,24 +1628,16 @@
       if (typeof opts.onError === 'function') opts.onError(msg);
     };
     if (notifyOauthProtocolBlock()) {
-      if (typeof opts.onError === 'function') opts.onError(oauthStatus?.textContent || t('useHttps'));
+      if (typeof opts.onError === 'function') opts.onError(authStatus?.textContent || t('useHttps'));
       return;
     }
-    const clientId = (oauthClientIdInput?.value || '').trim();
-    const apiKey = (apiKeyInput?.value || '').trim();
-    // En modo servidor (hosting) las credenciales viven en el servidor; no hacen falta en el navegador.
-    if (!SERVER_CONFIG.oauth) {
-      if (!clientId) { fail(t('oauthMissingId')); oauthClientIdInput?.focus(); return; }
-      if (!apiKey) { fail(t('apiKeyMissing')); apiKeyInput?.focus(); return; }
-    }
-    if (clientId) setSavedClientId(clientId);
-    if (apiKey) setSavedApiKey(apiKey);
+    // Las credenciales viven solo en el servidor; al navegador no llegan claves.
     setOauthStatus(t('oauthStarting'));
     try {
       const res = await fetch('/api/oauth/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clientId, apiKey, redirectUri: location.origin + '/' })
+        body: JSON.stringify({ clientId: '', apiKey: '', redirectUri: location.origin + '/' })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.message || data?.error || `HTTP ${res.status}`);
@@ -1826,37 +1794,17 @@
     // Inventory disclosure
     const discTitles = document.querySelectorAll('.disclosure-title');
     if (discTitles[0]) discTitles[0].textContent = (LANG==='en' ? 'Your inventory' : 'Tu inventario');
-    if (discTitles[1]) discTitles[1].textContent = (LANG==='en' ? 'Game data (Bungie API)' : 'Datos del juego (Bungie API)');
     const discMetas = document.querySelectorAll('.disclosure-meta');
     discMetas.forEach(m => { if (m.textContent.trim()) m.textContent = t('metaOptional'); });
     if (inventoryHelp) inventoryHelp.textContent = (LANG==='en'
-      ? 'Search your real inventory and select what you want considered for builds. Connect with Bungie (below) to import it (read-only).'
-      : 'Busca en tu inventario real y selecciona lo que quieres tener en cuenta para las builds. Conéctate con Bungie (abajo) para importarlo (solo lectura).');
+      ? 'Search your real inventory and select what you want considered for builds. Log in with Bungie (top right) to import it (read-only).'
+      : 'Busca en tu inventario real y selecciona lo que quieres tener en cuenta para las builds. Inicia sesión con Bungie (arriba a la derecha) para importarlo (solo lectura).');
     if (inventorySearch) inventorySearch.placeholder = (LANG==='en' ? 'Search weapon, exotic or armor…' : 'Buscar arma, exótico o armadura…');
 
-    // API block
-    const apiHelp = document.querySelector('#apiDetails .disclosure-body > .help-text');
-    if (apiHelp) apiHelp.textContent = (LANG==='en'
-      ? 'To use real data (modifiers and manifest icons), run the local server and paste your Bungie API key.'
-      : 'Para usar datos reales (modificadores e iconos del manifiesto), ejecuta el servidor local y pega tu API key de Bungie.');
-    setLabelFor('apiKeyInput', LANG==='en' ? 'Bungie API key' : 'Bungie API key');
-    if (apiKeyInput) apiKeyInput.placeholder = (LANG==='en' ? 'Paste your X-API-Key' : 'Pega tu X-API-Key');
-    if (loadApiBtn) loadApiBtn.textContent = (LANG==='en' ? 'Load manifest' : 'Cargar manifest');
-    if (clearApiBtn) clearApiBtn.textContent = (LANG==='en' ? 'Remove key' : 'Borrar key');
-
-    const oauthHelp = document.querySelectorAll('#apiDetails .help-text')[2];
-    if (oauthHelp) oauthHelp.textContent = (LANG==='en'
-      ? 'To import your real inventory, connect your Bungie account (OAuth, read-only).'
-      : 'Para importar tu inventario real, conecta tu cuenta de Bungie (OAuth, solo lectura).');
-    setLabelFor('oauthClientIdInput', 'OAuth Client ID');
-    if (oauthClientIdInput) oauthClientIdInput.placeholder = (LANG==='en' ? 'E.g. 12345 (from your Bungie app)' : 'Ej. 12345 (el de tu app de Bungie)');
-    if (connectBtn) connectBtn.textContent = (LANG==='en' ? 'Connect with Bungie' : 'Conectar con Bungie');
+    // Login propio (barra superior) e importar inventario
+    if (loginBtn) loginBtn.textContent = t('login');
+    if (logoutBtn) logoutBtn.textContent = t('logout');
     if (importBtn) importBtn.textContent = (LANG==='en' ? 'Import inventory' : 'Importar inventario');
-    if (disconnectBtn) disconnectBtn.textContent = (LANG==='en' ? 'Disconnect' : 'Desconectar');
-    const hint = document.querySelector('.api-hint');
-    if (hint) hint.innerHTML = (LANG==='en'
-      ? 'The redirect registered in Bungie must be <span class="mono">https://127.0.0.1:8787/</span>. Open the app at that URL (accept the local cert warning). Read-only: never moves or equips anything.'
-      : 'El redirect registrado en Bungie debe ser <span class="mono">https://127.0.0.1:8787/</span>. Abre la app con esa URL (acepta el aviso de certificado local). Solo lectura: nunca mueve ni equipa nada.');
 
     const safety = document.querySelector('.safety-note');
     if (safety) safety.textContent = (LANG==='en' ? 'Manual selection, no game memory reading.' : 'Selección manual, sin leer memoria del juego.');
@@ -1909,7 +1857,7 @@
     const importNow = e.target.closest('[data-import-now]');
     if (importNow) { e.preventDefault(); importInventory(); return; }
     const openOauth = e.target.closest('[data-open-oauth]');
-    if (openOauth) { e.preventDefault(); if (apiDetails) apiDetails.open = true; oauthClientIdInput?.focus(); return; }
+    if (openOauth) { e.preventDefault(); startOAuth(); return; }
   });
 
   inventoryEl?.addEventListener('error', (e) => {
@@ -2066,29 +2014,10 @@
     compactToggle.checked = !!state.compact;
   }
 
-  // API / OAuth wiring
-  if (loadApiBtn) loadApiBtn.addEventListener('click', loadRealModifiers);
-  if (apiKeyInput) apiKeyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') loadRealModifiers(); });
-  if (clearApiBtn) clearApiBtn.addEventListener('click', () => {
-    setSavedApiKey('');
-    if (apiKeyInput) apiKeyInput.value = '';
-    MANIFEST_MODS = [];
-    const valid = new Set(MODS.map(m => m.id));
-    state.selectedMods = new Set([...state.selectedMods].filter(id => valid.has(id)));
-    state.modSearch = '';
-    if (modAddDetails) modAddDetails.open = false;
-    renderModifiers();
-    recommend();
-    setApiStatus(t('apiRemoved'));
-  });
-
-  if (connectBtn) connectBtn.addEventListener('click', () => startOAuth());
+  // Login propio + importar inventario (las credenciales viven en el servidor)
+  if (loginBtn) loginBtn.addEventListener('click', () => startOAuth());
+  if (logoutBtn) logoutBtn.addEventListener('click', disconnectOAuth);
   if (importBtn) importBtn.addEventListener('click', importInventory);
-  if (disconnectBtn) disconnectBtn.addEventListener('click', disconnectOAuth);
-  if (oauthClientIdInput) {
-    oauthClientIdInput.addEventListener('change', () => { setSavedClientId(oauthClientIdInput.value); refreshOAuthStatus(); });
-    oauthClientIdInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') startOAuth(); });
-  }
 
   // ---- Admin: publicar builds (sesión OAuth por cookie + allowlist del servidor) ----
   // No hay clave en el navegador: la cookie HttpOnly d2_sid identifica la sesión de
@@ -2433,10 +2362,6 @@
   });
   if (adminConnectBtn) adminConnectBtn.addEventListener('click', async () => {
     setAdminStatus(adminLoginStatus, '', false);
-    if (!SERVER_CONFIG.oauth) {
-      if (!(oauthClientIdInput?.value || '').trim()) { setAdminStatus(adminLoginStatus, t('oauthMissingId'), true); return; }
-      if (!(apiKeyInput?.value || '').trim()) { setAdminStatus(adminLoginStatus, t('apiKeyMissing'), true); return; }
-    }
     await startOAuth({ onError: (msg) => setAdminStatus(adminLoginStatus, msg, true) });
   });
   if (adminRetryBtn) adminRetryBtn.addEventListener('click', () => { retryAdminGate(); });
@@ -2545,19 +2470,11 @@
   // Carga las builds publicadas por admin (si el servidor local está disponible).
   loadPublishedBuilds();
 
-  // Restore saved API key
-  const savedKey = getSavedApiKey();
-  if (apiKeyInput && savedKey) {
-    apiKeyInput.value = savedKey;
-    setApiStatus(t('apiKeySaved'));
-    loadRealModifiers();
-  } else {
-    setApiStatus(t('apiNoKey'));
-  }
-
-  // Restore saved OAuth client id and handle callback params
-  const savedClientId = getSavedClientId();
-  if (oauthClientIdInput && savedClientId) oauthClientIdInput.value = savedClientId;
+  // Limpieza de credenciales que antes vivían en el navegador (ya no se usan).
+  try {
+    localStorage.removeItem('d2-bungie-api-key');
+    localStorage.removeItem('d2-bungie-client-id');
+  } catch { /* ignore */ }
 
   const oauthResult = url.searchParams.get('oauth');
   const oauthError = url.searchParams.get('oauth_error') || url.searchParams.get('message');
@@ -2568,11 +2485,10 @@
     url.searchParams.delete('oauth_error');
     url.searchParams.delete('message');
     history.replaceState({}, '', url.pathname + (url.search || '') + (url.hash || ''));
-  } else {
-    setOauthStatus(t('oauthNoSession'));
   }
 
   refreshOAuthStatus().then((st) => {
+    if (SERVER_CONFIG.apiKey) loadRealModifiers();
     // Si el callback de OAuth devolvió error, mantenerlo visible (refresh lo pisaría).
     if (oauthResult === 'error' && oauthError) {
       setOauthStatus(t('oauthStartFail', oauthError), true);
