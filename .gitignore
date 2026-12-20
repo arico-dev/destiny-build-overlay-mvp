@@ -7,7 +7,6 @@
 pass.txt
 .env
 .env.*
-!.env.example
 session.json
 sessions.json
 admins.json
