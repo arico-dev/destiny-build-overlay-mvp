@@ -6,6 +6,23 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// .env local opcional (nunca sobrescribe variables ya definidas en el entorno).
+function loadDotEnv() {
+  if (process.env.D2_LOAD_DOTENV === '0') return;
+  try {
+    const text = fs.readFileSync(path.join(__dirname, '.env'), 'utf8');
+    for (const line of text.split(/\r?\n/)) {
+      const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+      if (!m) continue;
+      let val = m[2].trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) val = val.slice(1, -1);
+      if (process.env[m[1]] === undefined) process.env[m[1]] = val;
+    }
+  } catch { /* sin .env */ }
+}
+loadDotEnv();
+
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '127.0.0.1';
 const BUNGIE = process.env.BUNGIE_BASE || 'https://www.bungie.net';
@@ -21,6 +38,13 @@ const SERVER_CLIENT_ID = String(process.env.BUNGIE_CLIENT_ID || '').trim();
 const SERVER_API_KEY = String(process.env.BUNGIE_API_KEY || '').trim();
 const OAUTH_REDIRECT_URI = String(process.env.OAUTH_REDIRECT_URI || '').trim();
 const SERVER_OAUTH = !!(SERVER_CLIENT_ID || SERVER_API_KEY);
+
+// Supabase (PostgREST, sin dependencias): si hay URL + secret key, builds y
+// allowlist de admin viven en Postgres; si no, se usa el espejo local .cache/.
+const SUPABASE_URL = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const SUPABASE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '').trim();
+const SUPABASE_ENABLED = !!(SUPABASE_URL && SUPABASE_KEY);
+let supabaseActive = false;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -126,32 +150,11 @@ function adminBootstrapAllowed() {
   return String(process.env.ADMIN_BOOTSTRAP || '1') !== '0';
 }
 
-// Bootstrap: si la allowlist está vacía, la primera cuenta de Bungie que completa
-// OAuth (o importa su perfil) se registra como admin. Pensado para hacerlo antes
-// de exponer el servidor al público; en producción fija ADMIN_MEMBERSHIP_IDS.
-function maybeBootstrapAdmin(membershipId) {
-  const id = String(membershipId || '').trim();
-  if (!id || !adminBootstrapAllowed()) return false;
-  if (loadAdminIds().size > 0) return false;
-  try {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
-    const tmp = ADMINS_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify([id], null, 2), 'utf8');
-    fs.renameSync(tmp, ADMINS_FILE);
-    console.log(`[admin] Allowlist vacía: registrado como admin el primer perfil de Bungie conectado (membershipId ${id}).`);
-    return true;
-  } catch (e) {
-    console.warn('[admin] No se pudo guardar la allowlist:', e.message);
-    return false;
-  }
-}
+// Cachés en memoria: se inicializan desde el espejo local y, si Supabase está
+// activo, initSupabaseStorage() las precarga/sincroniza desde Postgres al arrancar.
+const adminIdsCache = loadAdminIds();
 
-function isAdminMembership(membershipId) {
-  const id = String(membershipId || '').trim();
-  return !!id && loadAdminIds().has(id);
-}
-
-function loadAdminBuilds() {
+function readLocalAdminBuilds() {
   try {
     const raw = JSON.parse(fs.readFileSync(BUILDS_FILE, 'utf8'));
     if (!Array.isArray(raw)) return [];
@@ -163,11 +166,138 @@ function loadAdminBuilds() {
   }
 }
 
+let adminBuildsCache = readLocalAdminBuilds();
+
+function loadAdminBuilds() {
+  return adminBuildsCache;
+}
+
 function persistAdminBuilds(list) {
-  fs.mkdirSync(CACHE_DIR, { recursive: true });
-  const tmp = BUILDS_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(list, null, 2), 'utf8');
-  fs.renameSync(tmp, BUILDS_FILE);
+  adminBuildsCache = list;
+  // Espejo local: respaldo si Supabase no está configurado o cae.
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    const tmp = BUILDS_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(list, null, 2), 'utf8');
+    fs.renameSync(tmp, BUILDS_FILE);
+  } catch (e) {
+    console.warn('[storage] No se pudo escribir el espejo local de builds:', e.message);
+  }
+}
+
+// Bootstrap: si la allowlist está vacía, la primera cuenta de Bungie que completa
+// OAuth (o importa su perfil) se registra como admin. Pensado para hacerlo antes
+// de exponer el servidor al público; en producción fija ADMIN_MEMBERSHIP_IDS.
+async function maybeBootstrapAdmin(membershipId) {
+  const id = String(membershipId || '').trim();
+  if (!id || !adminBootstrapAllowed()) return false;
+  if (adminIdsCache.size > 0) return false;
+  adminIdsCache.add(id);
+  try {
+    if (supabaseActive) {
+      await sbInsertAdmin(id);
+    } else {
+      fs.mkdirSync(CACHE_DIR, { recursive: true });
+      const tmp = ADMINS_FILE + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify([id], null, 2), 'utf8');
+      fs.renameSync(tmp, ADMINS_FILE);
+    }
+    console.log(`[admin] Allowlist vacía: registrado como admin el primer perfil de Bungie conectado (membershipId ${id}).`);
+    return true;
+  } catch (e) {
+    adminIdsCache.delete(id);
+    console.warn('[admin] No se pudo guardar la allowlist:', e.message);
+    return false;
+  }
+}
+
+function isAdminMembership(membershipId) {
+  const id = String(membershipId || '').trim();
+  return !!id && adminIdsCache.has(id);
+}
+
+// ---------- Supabase (PostgREST vía fetch; la secret key nunca sale del servidor) ----------
+async function sbRequest(pathname, { method = 'GET', body = null, prefer = null } = {}) {
+  const headers = {
+    apikey: SUPABASE_KEY,
+    Authorization: `Bearer ${SUPABASE_KEY}`,
+    Accept: 'application/json'
+  };
+  if (body !== null) headers['Content-Type'] = 'application/json';
+  if (prefer) headers.Prefer = prefer;
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${pathname}`, {
+    method,
+    headers,
+    body: body === null ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(8000)
+  });
+  const text = await res.text().catch(() => '');
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* sin cuerpo JSON */ }
+  if (!res.ok) {
+    throw new Error(`Supabase HTTP ${res.status}: ${String(data?.message || data?.hint || text || '').slice(0, 180)}`);
+  }
+  return data;
+}
+
+async function sbUpsertBuild(build) {
+  await sbRequest('admin_builds?on_conflict=id', {
+    method: 'POST',
+    body: [{ id: build.id, data: build, updated_at: new Date().toISOString() }],
+    prefer: 'resolution=merge-duplicates,return=minimal'
+  });
+}
+
+async function sbDeleteBuild(id) {
+  await sbRequest(`admin_builds?id=eq.${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    prefer: 'return=minimal'
+  });
+}
+
+async function sbInsertAdmin(membershipId) {
+  await sbRequest('admin_allowlist?on_conflict=membership_id', {
+    method: 'POST',
+    body: [{ membership_id: String(membershipId) }],
+    prefer: 'resolution=ignore-duplicates,return=minimal'
+  });
+}
+
+// Precarga al arrancar: si las tablas existen, Supabase manda (con unión de la
+// allowlist local); si está vacío, siembra desde el espejo local. Si falla,
+// se sigue con el espejo local sin romper la app.
+async function initSupabaseStorage() {
+  if (!SUPABASE_ENABLED) return false;
+  try {
+    const [adminRows, buildRows] = await Promise.all([
+      sbRequest('admin_allowlist?select=membership_id'),
+      sbRequest('admin_builds?select=data')
+    ]);
+    const remoteAdmins = new Set(
+      (Array.isArray(adminRows) ? adminRows : []).map(r => String(r?.membership_id || '').trim()).filter(Boolean)
+    );
+    const localAdmins = new Set(adminIdsCache);
+    for (const id of remoteAdmins) adminIdsCache.add(id);
+    const remoteBuilds = (Array.isArray(buildRows) ? buildRows : [])
+      .map(r => r?.data)
+      .filter(b => b && typeof b === 'object' && typeof b.id === 'string' && typeof b.name === 'string')
+      .map(b => ({ ...b, source: 'admin' }));
+    if (remoteBuilds.length) {
+      adminBuildsCache = remoteBuilds;
+    } else if (adminBuildsCache.length) {
+      for (const b of adminBuildsCache) await sbUpsertBuild(b);
+    }
+    for (const id of localAdmins) {
+      if (!remoteAdmins.has(id)) await sbInsertAdmin(id);
+    }
+    supabaseActive = true;
+    console.log(`[storage] Supabase activo: ${adminBuildsCache.length} build(s), ${adminIdsCache.size} admin(s) en allowlist.`);
+    return true;
+  } catch (e) {
+    console.warn('[storage] Supabase no disponible, usando .cache local:', e.message);
+    supabaseActive = false;
+    return false;
+  }
 }
 
 const ADMIN_CLASSES = ['Cualquiera', 'Titán', 'Cazador', 'Hechicero'];
@@ -386,7 +516,7 @@ async function hydrateSessionMembership(s, { bootstrap = true } = {}) {
     s.displayName = member.displayName || s.displayName || '';
     s.membershipType = member.membershipType ?? null;
     s.membershipId = member.membershipId || null;
-    if (bootstrap) maybeBootstrapAdmin(s.membershipId);
+    if (bootstrap) await maybeBootstrapAdmin(s.membershipId);
     return member;
   } catch {
     return null;
@@ -713,6 +843,10 @@ async function handler(req, res) {
         try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: 'bad_request', message: e.message }); }
         let build;
         try { build = normalizeAdminBuild(body); } catch (e) { return sendJson(res, 400, { error: 'validation', message: e.message }); }
+        if (supabaseActive) {
+          try { await sbUpsertBuild(build); }
+          catch (e) { console.error('[storage] POST build en Supabase:', e.message); return sendJson(res, 500, { error: 'storage', message: 'No se pudo guardar la build en Supabase.' }); }
+        }
         list.push(build);
         persistAdminBuilds(list);
         return sendJson(res, 201, { ok: true, build });
@@ -728,11 +862,19 @@ async function handler(req, res) {
           try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: 'bad_request', message: e.message }); }
           let build;
           try { build = normalizeAdminBuild(body, list[idx]); } catch (e) { return sendJson(res, 400, { error: 'validation', message: e.message }); }
+          if (supabaseActive) {
+            try { await sbUpsertBuild(build); }
+            catch (e) { console.error('[storage] PUT build en Supabase:', e.message); return sendJson(res, 500, { error: 'storage', message: 'No se pudo guardar la build en Supabase.' }); }
+          }
           list[idx] = build;
           persistAdminBuilds(list);
           return sendJson(res, 200, { ok: true, build });
         }
         if (req.method === 'DELETE') {
+          if (supabaseActive) {
+            try { await sbDeleteBuild(id); }
+            catch (e) { console.error('[storage] DELETE build en Supabase:', e.message); return sendJson(res, 500, { error: 'storage', message: 'No se pudo borrar la build en Supabase.' }); }
+          }
           list.splice(idx, 1);
           persistAdminBuilds(list);
           return sendJson(res, 200, { ok: true });
@@ -843,7 +985,7 @@ async function handler(req, res) {
       s.displayName = member.displayName || '';
       s.membershipType = member.membershipType;
       s.membershipId = member.membershipId;
-      maybeBootstrapAdmin(s.membershipId);
+      await maybeBootstrapAdmin(s.membershipId);
       persistSessions();
 
       return sendJson(res, 200, {
@@ -951,6 +1093,9 @@ async function handler(req, res) {
   }
 }
 
+// Precarga de Supabase (si está configurado) antes de escuchar; con fallback local.
+await initSupabaseStorage();
+
 // ---------- Start server (HTTPS if dev cert exists, else HTTP fallback) ----------
 const pfxPath = path.join(CERT_DIR, 'dev.pfx');
 const passPath = path.join(CERT_DIR, 'pass.txt');
@@ -984,9 +1129,9 @@ server.listen(PORT, HOST, () => {
   } else {
     console.log('OAuth local: el navegador envía client_id y API key (modo desarrollo).');
   }
-  const adminCount = loadAdminIds().size;
+  const adminCount = adminIdsCache.size;
   if (adminCount) {
-    console.log(`Admin: allowlist con ${adminCount} cuenta(s) de Bungie (${ADMINS_FILE} / ADMIN_MEMBERSHIP_IDS).`);
+    console.log(`Admin: allowlist con ${adminCount} cuenta(s) de Bungie${supabaseActive ? ' (Supabase)' : ` (${ADMINS_FILE} / ADMIN_MEMBERSHIP_IDS)`}.`);
   } else {
     console.log(`Admin: allowlist vacía; la primera cuenta de Bungie que conecte será admin (${ADMINS_FILE})${adminBootstrapAllowed() ? '' : ' [bootstrap desactivado]'} .`);
   }
