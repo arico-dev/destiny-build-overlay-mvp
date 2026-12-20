@@ -394,6 +394,16 @@ async function sbDeleteSessionHash(sidHash) {
   });
 }
 
+// Reaper: borra sesiones caducadas y estados OAuth pending abandonados.
+async function cleanupExpiredSessionRows() {
+  if (!SUPABASE_ENABLED || !getSessionKey()) return false;
+  await sbRequest(`sessions?expires_at=lt.${Date.now()}`, {
+    method: 'DELETE',
+    prefer: 'return=minimal'
+  });
+  return true;
+}
+
 // Refrescos desde BD (serverless: otra instancia puede haber escrito después
 // de que esta arrancara; la caché en memoria no basta por sí sola).
 async function refreshAdminIdsFromDb() {
@@ -517,6 +527,7 @@ async function initSupabaseStorage() {
         pruneSessions();
         sessionsDbActive = true;
         await syncSessionsToSupabase();
+        await cleanupExpiredSessionRows().catch(() => {});
         console.log(`[storage] Sesiones en Supabase (cifradas): ${restored} restaurada(s).`);
       } catch (e) {
         sessionsDbActive = false;
@@ -637,6 +648,77 @@ function sendJson(res, status, obj) {
     'cache-control': 'no-store'
   });
   res.end(body);
+}
+
+// Rate limit best-effort por instancia (ventana fija por IP+ruta). En serverless
+// no es global, pero corta el abuso simple y el coste de endpoints caros.
+const RATE_LIMITS = {
+  'oauth-start': { limit: 10, windowMs: 60000 },
+  'oauth-callback': { limit: 20, windowMs: 60000 },
+  'profile': { limit: 10, windowMs: 60000 },
+  'manifest': { limit: 30, windowMs: 60000 },
+  'likes': { limit: 60, windowMs: 60000 },
+  'admin-read': { limit: 120, windowMs: 60000 },
+  'admin-mutation': { limit: 60, windowMs: 60000 },
+  'auth-mutation': { limit: 30, windowMs: 60000 },
+  'builds-read': { limit: 300, windowMs: 60000 },
+  'proxy-platform': { limit: 120, windowMs: 60000 },
+  'proxy-common': { limit: 300, windowMs: 60000 }
+};
+const rateBuckets = new Map();
+
+function getClientIp(req) {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const ip = forwarded || String(req.headers['x-real-ip'] || '').trim() || (req.socket && req.socket.remoteAddress) || 'unknown';
+  return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+}
+
+function checkRateLimit(bucket, req, res) {
+  const cfg = RATE_LIMITS[bucket];
+  if (!cfg) return true;
+  const now = Date.now();
+  if (rateBuckets.size > 1000) {
+    for (const [k, v] of rateBuckets) if (v.resetAt <= now) rateBuckets.delete(k);
+  }
+  const key = bucket + ':' + getClientIp(req);
+  let entry = rateBuckets.get(key);
+  if (!entry || entry.resetAt <= now) {
+    entry = { count: 0, resetAt: now + cfg.windowMs };
+    rateBuckets.set(key, entry);
+  }
+  entry.count++;
+  if (entry.count > cfg.limit) {
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil((entry.resetAt - now) / 1000))));
+    sendJson(res, 429, { error: 'rate_limited', message: 'Demasiadas solicitudes. Inténtalo de nuevo en un momento.' });
+    return false;
+  }
+  return true;
+}
+
+// Descarga con timeout y tope de tamaño (proxies): aborta si se supera.
+async function fetchWithLimit(url, headers, maxBytes = 5 * 1024 * 1024) {
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
+  const declared = Number(res.headers.get('content-length') || 0);
+  if (declared > maxBytes) throw new Error('Respuesta demasiado grande');
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error('Respuesta demasiado grande');
+    return { status: res.status, contentType: res.headers.get('content-type') || '', body: buf };
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error('Respuesta demasiado grande');
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return { status: res.status, contentType: res.headers.get('content-type') || '', body: Buffer.concat(chunks) };
 }
 
 function readJsonBody(req) {
@@ -952,6 +1034,8 @@ async function handler(req, res) {
 
     // ---- OAuth: start ----
     if (pathname === '/api/oauth/start' && req.method === 'POST') {
+      if (!isSameOriginRequest(req)) return sendJson(res, 403, { error: 'origin', message: 'Origen no permitido.' });
+      if (!checkRateLimit('oauth-start', req, res)) return;
       let body;
       try { body = await readJsonBody(req); } catch (e) { return sendJson(res, 400, { error: 'bad_request', message: e.message }); }
       let clientId, apiKey, redirectUri;
@@ -1004,6 +1088,7 @@ async function handler(req, res) {
             pendingAuth: pendingRec,
             expiresAt: Date.now() + 15 * 60 * 1000
           });
+          if (Math.random() < 0.05) await cleanupExpiredSessionRows().catch(() => {});
         } catch (e) {
           console.warn('[oauth] No se pudo guardar el estado en Supabase:', e.message);
         }
@@ -1025,6 +1110,7 @@ async function handler(req, res) {
       url.searchParams.has('code') || url.searchParams.has('state') || url.searchParams.has('error')
     );
     if ((pathname === '/oauth/callback' || isRootCallback) && req.method === 'GET') {
+      if (!checkRateLimit('oauth-callback', req, res)) return;
       const err = url.searchParams.get('error');
       if (err) {
         const msg = url.searchParams.get('error_description') || err;
@@ -1122,6 +1208,8 @@ async function handler(req, res) {
 
     // ---- OAuth: logout ----
     if (pathname === '/api/oauth/logout' && req.method === 'POST') {
+      if (!isSameOriginRequest(req)) return sendJson(res, 403, { error: 'origin', message: 'Origen no permitido.' });
+      if (!checkRateLimit('auth-mutation', req, res)) return;
       const sid = getSid(req);
       if (sid) sessions.delete(sid);
       persistSessions();
@@ -1132,6 +1220,7 @@ async function handler(req, res) {
 
     // ---- Builds publicadas por admin (lectura pública) + likes compartidos ----
     if (pathname === '/api/builds' && req.method === 'GET') {
+      if (!checkRateLimit('builds-read', req, res)) return;
       if (supabaseActive) {
         try { await refreshBuildsFromDb(); } catch (e) { console.warn('[storage] GET builds desde Supabase:', e.message); }
       }
@@ -1150,6 +1239,7 @@ async function handler(req, res) {
 
     // ---- Like/unlike de build: un voto por visitante (hash), conteo real ----
     if (pathname === '/api/likes' && req.method === 'POST') {
+      if (!checkRateLimit('likes', req, res)) return;
       if (!isSameOriginRequest(req)) {
         return sendJson(res, 403, { error: 'origin', message: 'Origen no permitido.' });
       }
@@ -1182,11 +1272,13 @@ async function handler(req, res) {
 
     // ---- Admin: CRUD de builds (sesión OAuth activa + membershipId en allowlist) ----
     if (pathname === '/api/admin/verify' && req.method === 'GET') {
+      if (!checkRateLimit('admin-read', req, res)) return;
       const auth = await getAdminAuth(req);
       if (!auth.ok) return sendJson(res, auth.status, { error: auth.error, message: auth.message });
       return sendJson(res, 200, { ok: true, membershipId: auth.session.membershipId, displayName: auth.session.displayName || '' });
     }
     if (pathname === '/api/admin/builds' || pathname.startsWith('/api/admin/builds/')) {
+      if (!checkRateLimit(req.method === 'GET' ? 'admin-read' : 'admin-mutation', req, res)) return;
       const auth = await getAdminAuth(req);
       if (!auth.ok) return sendJson(res, auth.status, { error: auth.error, message: auth.message });
       if (req.method !== 'GET' && !isSameOriginRequest(req)) {
@@ -1244,6 +1336,7 @@ async function handler(req, res) {
 
     // ---- Profile import (read-only) ----
     if (pathname === '/api/profile' && req.method === 'GET') {
+      if (!checkRateLimit('profile', req, res)) return;
       const s = await getValidSession(req);
       if (!s) {
         return sendJson(res, 401, {
@@ -1317,7 +1410,7 @@ async function handler(req, res) {
         itemIndex = await getItemIndex(s.apiKey);
       } catch (e) {
         console.error('Item manifest error:', e.message);
-        return sendJson(res, 500, { error: 'manifest', message: 'No se pudo cargar el catálogo de ítems del manifest: ' + e.message });
+        return sendJson(res, 500, { error: 'manifest', message: 'No se pudo cargar el catálogo de ítems del manifest.' });
       }
 
       const ownedItems = [];
@@ -1359,39 +1452,61 @@ async function handler(req, res) {
       });
     }
 
-    // ---- Proxy Bungie Platform API (adds CORS, forwards API key) ----
+    // ---- Proxy Bungie Platform (solo lectura, allowlist cerrada) ----
+    // El navegador solo necesita datos públicos de manifest; el resto de
+    // llamadas a Bungie las hace el servidor por sus rutas /api/*.
     if (pathname.startsWith('/Platform/')) {
-      const target = BUNGIE + pathname + url.search;
-      const headers = { 'Accept': 'application/json' };
-      const apiKey = req.headers['x-api-key'] || SERVER_API_KEY;
-      if (apiKey) headers['X-API-Key'] = apiKey;
-      const r = await fetch(target, { headers });
-      const body = Buffer.from(await r.arrayBuffer());
-      res.writeHead(r.status, {
-        'content-type': r.headers.get('content-type') || 'application/json',
-        'cache-control': 'no-store'
-      });
-      res.end(body);
+      if (!checkRateLimit('proxy-platform', req, res)) return;
+      if (req.method !== 'GET') return sendJson(res, 405, { error: 'method', message: 'Método no permitido.' });
+      const isManifestRoot = pathname === '/Platform/Destiny2/Manifest' || pathname === '/Platform/Destiny2/Manifest/';
+      const isManifestEntity = /^\/Platform\/Destiny2\/Manifest\/[^/]+\/[^/]+\/?$/.test(pathname);
+      if (!isManifestRoot && !isManifestEntity) {
+        return sendJson(res, 404, { error: 'not_found', message: 'Recurso no encontrado.' });
+      }
+      if (!SERVER_API_KEY) return sendJson(res, 400, { error: 'missing_api_key', message: 'Missing API key' });
+      try {
+        const r = await fetchWithLimit(BUNGIE + pathname, {
+          'Accept': 'application/json',
+          'X-API-Key': SERVER_API_KEY
+        });
+        res.writeHead(r.status, {
+          'content-type': r.contentType || 'application/json',
+          'cache-control': 'no-store'
+        });
+        res.end(r.body);
+      } catch (e) {
+        console.error('Platform proxy error:', e.message);
+        return sendJson(res, 502, { error: 'proxy', message: 'No se pudo contactar a Bungie.' });
+      }
       return;
     }
 
-    // ---- Proxy static Bungie content (manifest json / icons) ----
+    // ---- Proxy static Bungie content (iconos) ----
     if (pathname.startsWith('/common/')) {
-      const target = BUNGIE + pathname;
-      const r = await fetch(target);
-      const body = Buffer.from(await r.arrayBuffer());
-      res.writeHead(r.status, {
-        'content-type': r.headers.get('content-type') || 'application/octet-stream',
-        'cache-control': 'public, max-age=3600'
-      });
-      res.end(body);
+      if (!checkRateLimit('proxy-common', req, res)) return;
+      if (req.method !== 'GET') return sendJson(res, 405, { error: 'method', message: 'Método no permitido.' });
+      if (!pathname.startsWith('/common/destiny2_content/')) {
+        return sendJson(res, 404, { error: 'not_found', message: 'Recurso no encontrado.' });
+      }
+      try {
+        const r = await fetchWithLimit(BUNGIE + pathname, {});
+        res.writeHead(r.status, {
+          'content-type': r.contentType || 'application/octet-stream',
+          'cache-control': 'public, max-age=86400, immutable'
+        });
+        res.end(r.body);
+      } catch (e) {
+        console.error('Common proxy error:', e.message);
+        return sendJson(res, 502, { error: 'proxy', message: 'No se pudo contactar a Bungie.' });
+      }
       return;
     }
 
     // ---- Bungie manifest -> activity modifiers (JSON) ----
     if (pathname === '/api/manifest/modifiers' && req.method === 'GET') {
+      if (!checkRateLimit('manifest', req, res)) return;
       const lang = (url.searchParams.get('lang') || 'es').toLowerCase().startsWith('en') ? 'en' : 'es';
-      const apiKey = (process.env.BUNGIE_API_KEY || url.searchParams.get('apiKey') || '').trim();
+      const apiKey = String(process.env.BUNGIE_API_KEY || '').trim();
       if (!apiKey) return sendJson(res, 400, { error: 'missing_api_key', message: 'Missing API key' });
       try {
         const mRes = await fetch(`${BUNGIE}/Platform/Destiny2/Manifest/`, { headers: { 'X-API-Key': apiKey, 'Accept': 'application/json' } });
@@ -1421,7 +1536,8 @@ async function handler(req, res) {
         modCache.set(cacheKey, mods);
         return sendJson(res, 200, { version, lang, modifiers: mods, source: 'manifest' });
       } catch (e) {
-        return sendJson(res, 500, { error: 'manifest', message: e.message || String(e) });
+        console.error('Manifest modifiers error:', e.message);
+        return sendJson(res, 500, { error: 'manifest', message: 'No se pudo cargar el manifest de modificadores.' });
       }
     }
 
@@ -1447,7 +1563,7 @@ async function handler(req, res) {
     console.error('Server error:', err);
     try {
       res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end(String(err && err.message || err));
+      res.end('Error interno del servidor.');
     } catch { /* ignore */ }
   }
 }
@@ -1492,7 +1608,7 @@ if (isMainModule) server.listen(PORT, HOST, () => {
   } else {
     console.log('AVISO: sin certificado local (.cert/dev.pfx). OAuth necesita HTTPS.');
   }
-  console.log('Proxy habilitado para /Platform/* y /common/* (Bungie). Solo lectura.');
+  console.log('Proxy de solo lectura a Bungie (manifest e iconos, con allowlist).');
   if (SERVER_OAUTH) {
     console.log(`OAuth de servidor activo (BUNGIE_CLIENT_ID / BUNGIE_API_KEY). Redirect: ${OAUTH_REDIRECT_URI || 'derivado del host de la petición (registra esa URL en Bungie)'}.`);
   } else {
