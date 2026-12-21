@@ -272,7 +272,7 @@ summary:focus-visible {
   letter-spacing: 0.09em;
   text-transform: uppercase;
   line-height: 1.2;
-  color: var(--text-muted);
+  color: var(--text-soft);
 }
 .mod-group-label::before {
   content: "";
@@ -283,10 +283,6 @@ summary:focus-visible {
   background: currentColor;
   opacity: 0.6;
 }
-.mod-group[data-mod-group="champions"] .mod-group-label { color: #ffb37a; }
-.mod-group[data-mod-group="survivability"] .mod-group-label { color: #9fe0b3; }
-.mod-group[data-mod-group="threat"] .mod-group-label { color: #ff9f95; }
-.mod-group[data-mod-group="surge"] .mod-group-label { color: #8fd4ff; }
 .mod-group-chips {
   display: flex;
   flex-wrap: wrap;
@@ -1301,37 +1297,36 @@ h1 {
 .checklist .check-item.is-ok { color: #a9dfb9; }
 .missing-line { color: #ffb9b4; }
 
-/* Chips de modificadores coloreados por categoría (texto claro sobre tinte
-   oscuro: contraste alto; la categoría nunca depende solo del color porque
-   ya viene del grupo, el icono y aria-pressed). */
-.chip[data-mod-tag="champions"] { color: #ffd9ae; border-color: rgba(255, 152, 72, 0.45); background: rgba(255, 152, 72, 0.09); }
-.chip[data-mod-tag="threat"] { color: #ffd3cb; border-color: rgba(239, 122, 104, 0.45); background: rgba(239, 122, 104, 0.09); }
-.chip[data-mod-tag="surge"] { color: #cfe9ff; border-color: rgba(108, 201, 255, 0.45); background: rgba(108, 201, 255, 0.09); }
-.chip[data-mod-tag="survivability"] { color: #bdeed0; border-color: rgba(112, 214, 139, 0.45); background: rgba(112, 214, 139, 0.09); }
-.chip[data-mod-tag="other"] { color: var(--text-soft); border-color: #4a5058; background: rgba(255, 255, 255, 0.03); }
-.chip[data-mod-tag="champions"]:hover { color: #fff; border-color: rgba(255, 152, 72, 0.8); background: rgba(255, 152, 72, 0.16); }
-.chip[data-mod-tag="threat"]:hover { color: #fff; border-color: rgba(239, 122, 104, 0.8); background: rgba(239, 122, 104, 0.16); }
-.chip[data-mod-tag="surge"]:hover { color: #fff; border-color: rgba(108, 201, 255, 0.8); background: rgba(108, 201, 255, 0.16); }
-.chip[data-mod-tag="survivability"]:hover { color: #fff; border-color: rgba(112, 214, 139, 0.8); background: rgba(112, 214, 139, 0.16); }
-.chip.active[data-mod-tag="champions"] {
-  color: #fff1de;
-  border-color: rgba(255, 152, 72, 0.85);
-  background: rgba(255, 152, 72, 0.22);
+/* Chips de modificadores neutros (sin color por categoría): el estado activo
+   se marca con relleno, peso y ✓, nunca solo con color. */
+.chip[data-mod-tag] {
+  color: var(--text-soft);
+  border-color: #4a5058;
+  background: rgba(255, 255, 255, 0.03);
 }
-.chip.active[data-mod-tag="threat"] {
-  color: #ffe9e3;
-  border-color: rgba(239, 122, 104, 0.85);
-  background: rgba(239, 122, 104, 0.22);
+.chip[data-mod-tag]:hover {
+  color: #fff;
+  border-color: #6a7076;
+  background: rgba(255, 255, 255, 0.06);
 }
-.chip.active[data-mod-tag="surge"] {
-  color: #eaf6ff;
-  border-color: rgba(108, 201, 255, 0.85);
-  background: rgba(108, 201, 255, 0.22);
+.chip.active[data-mod-tag] {
+  color: #fff;
+  font-weight: 600;
+  border-color: #9aa0a6;
+  background: rgba(255, 255, 255, 0.14);
 }
-.chip.active[data-mod-tag="survivability"] {
-  color: #e9ffee;
-  border-color: rgba(112, 214, 139, 0.85);
-  background: rgba(112, 214, 139, 0.22);
+.chip.active[data-mod-tag]::before {
+  content: "✓";
+  margin-right: 1px;
+}
+.mod-icon:not(.mod-icon-local) {
+  filter: grayscale(1);
+  opacity: 0.75;
+}
+.chip:hover .mod-icon:not(.mod-icon-local),
+.chip.active .mod-icon:not(.mod-icon-local) {
+  filter: grayscale(1);
+  opacity: 1;
 }
 
 /* Filtros de inventario con color por tipo */
