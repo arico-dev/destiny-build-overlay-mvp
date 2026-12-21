@@ -687,6 +687,18 @@ function normalizeAdminBuild(input, existing = null) {
   const why = whyRaw.map(x => String(x || '').trim().slice(0, 240)).filter(Boolean).slice(0, 6);
   if (!why.length) why.push('Build publicada desde el panel de admin.');
 
+  const videoUrlRaw = String(src.videoUrl || '').trim().slice(0, 300);
+  let videoUrl = '';
+  if (videoUrlRaw) {
+    let u;
+    try { u = new URL(videoUrlRaw); } catch { throw new Error('La URL de YouTube no es válida.'); }
+    const host = u.hostname.replace(/^(www\.|m\.)/, '');
+    if (u.protocol !== 'https:' || !['youtube.com', 'youtu.be'].includes(host)) {
+      throw new Error('La URL de YouTube no es válida.');
+    }
+    videoUrl = u.toString();
+  }
+
   const now = Date.now();
   return {
     id: existing?.id || `admin_${now.toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
@@ -701,6 +713,7 @@ function normalizeAdminBuild(input, existing = null) {
     recommended,
     loadout,
     why,
+    ...(videoUrl ? { videoUrl } : {}),
     source: 'admin',
     createdAt: existing?.createdAt || now,
     updatedAt: now

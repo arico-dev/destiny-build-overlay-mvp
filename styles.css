@@ -1038,6 +1038,8 @@ summary:focus-visible {
 .like-btn.liked .like-count { color: #e7d6ad; }
 .copy-link-btn { display: inline-flex; align-items: center; gap: 6px; }
 .copy-icon { font-size: 11px; line-height: 1; }
+.video-link-btn { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+.video-icon { font-size: 11px; line-height: 1; }
 
 /* ---------- Modifier picker ---------- */
 .mod-add { margin-top: 14px; }
@@ -1366,6 +1368,7 @@ h1 {
 .like-btn.liked .like-icon { color: var(--c-heart); }
 .like-btn.liked .like-count { color: #ffc2d0; }
 .copy-link-btn:hover,
+.video-link-btn:hover,
 .btn-small[data-copy]:hover {
   color: #d7f3ff;
   border-color: rgba(106, 213, 232, 0.6);

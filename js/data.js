@@ -133,7 +133,6 @@ const INVENTORY_ITEMS = [
   // Armas
   { id: "wp_wishender", name: { es: "Terminadeseos", en: "Wish-Ender" }, bungieName: "Wish-Ender", type: "weapon", tags: ["anti_barrier", "survivability"] },
   { id: "wp_arbalest", name: { es: "Arbalesta", en: "Arbalest" }, bungieName: "Arbalest", type: "weapon", tags: ["anti_barrier", "shield_match"] },
-  { id: "wp_riptide", name: { es: "Aguas Revueltas", en: "Riptide" }, bungieName: "Riptide", type: "weapon", tags: ["anti_barrier", "stasis"] },
   { id: "wp_thunderlord", name: { es: "Señor del Trueno", en: "Thunderlord" }, bungieName: "Thunderlord", type: "weapon", tags: ["anti_overload", "dps", "arc", "adclear"] },
   { id: "wp_divinity", name: { es: "Divinidad", en: "Divinity" }, bungieName: "Divinity", type: "weapon", tags: ["support", "dps", "anti_overload"] },
   { id: "wp_tractor", name: { es: "Cañón a Tracción", en: "Tractor Cannon" }, bungieName: "Tractor Cannon", type: "weapon", tags: ["support", "dps"] },
@@ -154,12 +153,12 @@ const BUILDS = [
     tags: ["pve", "endgame", "survivability", "adclear", "strand"],
     counters: ["anti_barrier", "anti_unstoppable"],
     required: ["exo_synthoceps", "wp_wishender"],
-    recommended: ["wp_riptide"],
+    recommended: [],
     loadout: [
       { slot: "Subclase", item: "Atadura (Berserker) · Banner of War + Into the Fray" },
       { slot: "Exótico", item: "Synthoceps", id: "exo_synthoceps" },
       { slot: "Arma", item: "Terminadeseos (anti-barrera)", id: "wp_wishender" },
-      { slot: "Energética", item: "Aguas Revueltas o fusil de fusión (campeones)", id: "wp_riptide" },
+      { slot: "Energética", item: "Fusión de estasis (campeones)" },
       { slot: "Pesada", item: "Ametralladora/espada según encuentro" },
       { slot: "Mods", item: "Resistencia al daño, Orbes de Poder, Font of Might" }
     ],
@@ -320,12 +319,12 @@ const BUILDS = [
     focus: ["adclear", "survivability"],
     tags: ["pve", "adclear", "control", "stasis", "endgame"],
     counters: ["anti_overload", "anti_unstoppable"],
-    required: ["exo_osmiomancy", "wp_riptide"],
+    required: ["exo_osmiomancy"],
     recommended: [],
     loadout: [
       { slot: "Subclase", item: "Estasis (Shadebinder) · torretas de granada" },
       { slot: "Exótico", item: "Guantes de Osmiomancia", id: "exo_osmiomancy" },
-      { slot: "Arma", item: "Fusión de estasis (Aguas Revueltas) para utilidad", id: "wp_riptide" },
+      { slot: "Arma", item: "Fusión de estasis para utilidad" },
       { slot: "Mods", item: "Cargas de luz, regeneración de granada" }
     ],
     why: [

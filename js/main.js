@@ -58,6 +58,7 @@
   const abLoadoutRows = $('abLoadoutRows');
   const abAddRow = $('abAddRow');
   const abWhy = $('abWhy');
+  const abVideo = $('abVideo');
   const abSubmit = $('abSubmit');
   const abCancelEdit = $('abCancelEdit');
   const abStatus = $('abStatus');
@@ -89,7 +90,7 @@
       noSpecial: 'No hay requisitos especiales para esta actividad. Lista para usar.',
       missingKey: 'Falta clave:', optional: 'Opcional:',
       youLack: '(te falta)', savedByYou: 'Guardada por ti', saved: 'Guardada', save: 'Guardar',
-      copied: 'Enlace copiado ✓', copy: 'Copiar enlace',
+      copied: 'Enlace copiado ✓', copy: 'Copiar enlace', watchVideo: 'Ver showcase',
       copyTitle: 'Copia un enlace para compartir esta build por DM',
       shareUnavailable: 'No se pudo copiar. Enlace:',
       sharedBuild: 'Build compartida', backToRecommended: 'Ver recomendaciones',
@@ -102,7 +103,7 @@
       invImportBtn: 'Importar inventario',
       invTypeNone: 'No hay ítems de ese tipo en tu inventario.',
       invNoMatch: (q) => `No hay resultados para “${q}”.`,
-      invNoMatchHint: 'Prueba otro nombre (ej. Wish-Ender, Riptide) o cambia el filtro.',
+      invNoMatchHint: 'Prueba otro nombre (ej. Wish-Ender, Arbalest) o cambia el filtro.',
       invShowing: (shown, total) => `Mostrando ${shown} de ${total} ítems.`,
       invRefine: 'Refina la búsqueda para ver más.',
       invSelected: (n) => `· ${n} seleccionados para las builds.`,
@@ -219,6 +220,7 @@
       adminItem: 'Ítem o indicación',
       adminItemPlaceholder: 'Ej. Synthoceps',
       adminWhy: 'Por qué funciona (una razón por línea)',
+      adminVideo: 'Video de YouTube (opcional)', adminVideoPlaceholder: 'https://www.youtube.com/watch?v=...',
       adminWhyPlaceholder: 'Ej. Gran supervivencia sostenida en contenido difícil.',
       adminPublish: 'Publicar build',
       adminSave: 'Guardar cambios',
@@ -250,7 +252,7 @@
       noSpecial: 'No special requirements for this activity. Ready to go.',
       missingKey: 'Missing key:', optional: 'Optional:',
       youLack: '(missing)', savedByYou: 'Saved by you', saved: 'Saved', save: 'Save',
-      copied: 'Link copied ✓', copy: 'Copy link',
+      copied: 'Link copied ✓', copy: 'Copy link', watchVideo: 'Watch showcase',
       copyTitle: 'Copy a link to share this build in a DM',
       shareUnavailable: 'Could not copy. Link:',
       sharedBuild: 'Shared build', backToRecommended: 'View recommendations',
@@ -263,7 +265,7 @@
       invImportBtn: 'Import inventory',
       invTypeNone: 'No items of this type in your inventory.',
       invNoMatch: (q) => `No results for “${q}”.`,
-      invNoMatchHint: 'Try another name (e.g. Wish-Ender, Riptide) or change the filter.',
+      invNoMatchHint: 'Try another name (e.g. Wish-Ender, Arbalest) or change the filter.',
       invShowing: (shown, total) => `Showing ${shown} of ${total} items.`,
       invRefine: 'Refine your search to see more.',
       invSelected: (n) => `· ${n} selected for builds.`,
@@ -380,6 +382,7 @@
       adminItem: 'Item or note',
       adminItemPlaceholder: 'E.g. Synthoceps',
       adminWhy: 'Why it works (one reason per line)',
+      adminVideo: 'YouTube video (optional)', adminVideoPlaceholder: 'https://www.youtube.com/watch?v=...',
       adminWhyPlaceholder: 'E.g. Great sustained survivability in hard content.',
       adminPublish: 'Post build',
       adminSave: 'Save changes',
@@ -1182,6 +1185,23 @@
     return `<button type="button" class="btn-small copy-link-btn" data-copy="${escapeAttr(build.id)}" title="${escapeAttr(t('copyTitle'))}"><span class="copy-icon" aria-hidden="true">🔗</span>${escapeHtml(t('copy'))}</button>`;
   }
 
+  function youtubeVideoUrl(build) {
+    const raw = String((build && build.videoUrl) || '').trim();
+    if (!raw) return '';
+    try {
+      const u = new URL(raw);
+      const host = u.hostname.replace(/^(www\.|m\.)/, '');
+      if (u.protocol !== 'https:' || !['youtube.com', 'youtu.be'].includes(host)) return '';
+      return u.toString();
+    } catch { return ''; }
+  }
+
+  function videoLinkHtml(build) {
+    const url = youtubeVideoUrl(build);
+    if (!url) return '';
+    return `<a class="btn-small video-link-btn" href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer"><span class="video-icon" aria-hidden="true">▶</span>${escapeHtml(t('watchVideo'))}</a>`;
+  }
+
   // Claves de color para CSS (tema con acentos por clase/subclase).
   function classColorKey(cls) {
     if (cls === 'Titán' || cls === 'Titan') return 'titan';
@@ -1247,6 +1267,7 @@
           </ul>
         </div>
         <div class="card-actions">
+          ${videoLinkHtml(b)}
           ${likeButtonHtml(b, liked, likes)}
           ${copyButtonHtml(b)}
         </div>
@@ -1294,6 +1315,7 @@
         </div>
 
         <div class="card-actions">
+          ${videoLinkHtml(b)}
           ${likeButtonHtml(b, liked, likes)}
           ${copyButtonHtml(b)}
         </div>
@@ -1339,6 +1361,7 @@
           </div>
           <span class="alt-meta-right">
             <span class="fit-badge small ${r.fit.cls}">${escapeHtml(r.fit.label)}</span>
+            ${videoLinkHtml(b)}
             ${likeButtonHtml(b, liked, likes, true)}
           </span>
         </div>
@@ -1894,6 +1917,8 @@
     if (abAddRow) abAddRow.textContent = t('adminAddRow');
     setText('#abWhyLabel', t('adminWhy'));
     if (abWhy) abWhy.placeholder = t('adminWhyPlaceholder');
+    setText('#abVideoLabel', t('adminVideo'));
+    if (abVideo) abVideo.placeholder = t('adminVideoPlaceholder');
     if (abSubmit) abSubmit.textContent = adminEditingId ? t('adminSave') : t('adminPublish');
     if (abCancelEdit) abCancelEdit.textContent = t('adminCancelEdit');
     setText('#abListTitle', t('adminListTitle'));
@@ -2249,7 +2274,8 @@
       required: checkedValues('abRequired'),
       recommended: checkedValues('abRecommended'),
       loadout,
-      why: (abWhy?.value || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean)
+      why: (abWhy?.value || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean),
+      videoUrl: (abVideo?.value || '').trim()
     };
   }
 
@@ -2288,6 +2314,7 @@
     if (abLoadoutRows) abLoadoutRows.innerHTML = '';
     (Array.isArray(b.loadout) && b.loadout.length ? b.loadout : [{ slot: 'Subclase', item: '' }]).forEach(row => addLoadoutRow(row));
     abWhy.value = (Array.isArray(b.why) ? b.why : []).join('\n');
+    if (abVideo) abVideo.value = b.videoUrl || '';
     syncItemChecks();
     abSubmit.textContent = t('adminSave');
     if (abCancelEdit) abCancelEdit.hidden = false;
