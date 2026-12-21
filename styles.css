@@ -1178,44 +1178,52 @@ h1 {
   --class-color: var(--c-any);
   --class-glow: rgba(214, 178, 106, 0.10);
   --subclass-color: var(--c-any);
+  --subclass-glow: rgba(214, 178, 106, 0.12);
 }
 [data-class-key="titan"] { --class-color: var(--c-titan); --class-glow: rgba(239, 122, 104, 0.14); }
 [data-class-key="hunter"] { --class-color: var(--c-hunter); --class-glow: rgba(88, 207, 168, 0.13); }
 [data-class-key="warlock"] { --class-color: var(--c-warlock); --class-glow: rgba(134, 162, 255, 0.15); }
 [data-class-key="any"] { --class-color: var(--c-any); --class-glow: rgba(214, 178, 106, 0.10); }
-[data-subclass-key="solar"] { --subclass-color: var(--c-solar); }
-[data-subclass-key="arc"] { --subclass-color: var(--c-arc); }
-[data-subclass-key="void"] { --subclass-color: var(--c-void); }
-[data-subclass-key="strand"] { --subclass-color: var(--c-strand); }
-[data-subclass-key="stasis"] { --subclass-color: var(--c-stasis); }
-[data-subclass-key="prismatic"] { --subclass-color: var(--c-prismatic); }
-[data-subclass-key="any"] { --subclass-color: var(--c-any); }
+[data-subclass-key="solar"] { --subclass-color: var(--c-solar); --subclass-glow: rgba(255, 155, 92, 0.18); }
+[data-subclass-key="arc"] { --subclass-color: var(--c-arc); --subclass-glow: rgba(108, 201, 255, 0.16); }
+[data-subclass-key="void"] { --subclass-color: var(--c-void); --subclass-glow: rgba(181, 140, 255, 0.17); }
+[data-subclass-key="strand"] { --subclass-color: var(--c-strand); --subclass-glow: rgba(114, 217, 141, 0.16); }
+[data-subclass-key="stasis"] { --subclass-color: var(--c-stasis); --subclass-glow: rgba(143, 212, 242, 0.16); }
+[data-subclass-key="prismatic"] { --subclass-color: var(--c-prismatic); --subclass-glow: rgba(255, 159, 208, 0.16); }
+[data-subclass-key="any"] { --subclass-color: var(--c-any); --subclass-glow: rgba(214, 178, 106, 0.12); }
 
 /* Tarjeta principal */
 .card.card-primary {
   padding: 18px 20px 24px 22px;
-  border-left: 3px solid var(--class-color);
+  border-left: 3px solid var(--subclass-color);
   border-radius: 0 8px 8px 0;
   background:
-    linear-gradient(110deg, var(--class-glow) 0%, rgba(255, 255, 255, 0.018) 44%, rgba(255, 255, 255, 0) 74%);
+    linear-gradient(110deg, var(--subclass-glow) 0%, rgba(255, 255, 255, 0.018) 44%, rgba(255, 255, 255, 0) 74%);
 }
-.card.card-primary .eyebrow { color: var(--class-color); }
+.card.card-primary .eyebrow { color: var(--subclass-color); }
+
+/* Cards secundarias de Recomendadas: mismo acento de subclase */
+.card.card-compact {
+  border-left: 3px solid var(--subclass-color);
+  border-radius: 0 6px 6px 0;
+  background: linear-gradient(100deg, var(--subclass-glow) 0%, transparent 40%);
+}
 
 /* Tarjetas de la lista (Populares/Guardadas) */
 .card.list-card {
   border-top: 1px solid var(--line);
-  border-left: 3px solid var(--class-color);
+  border-left: 3px solid var(--subclass-color);
   border-radius: 0 6px 6px 0;
   padding: 16px 14px 16px 18px;
-  background: linear-gradient(100deg, var(--class-glow) 0%, transparent 40%);
+  background: linear-gradient(100deg, var(--subclass-glow) 0%, transparent 40%);
 }
 
 /* Alternativas */
 .alt-item {
-  border-left: 3px solid var(--class-color);
+  border-left: 3px solid var(--subclass-color);
   border-radius: 0 4px 4px 0;
   padding-left: 14px;
-  background: linear-gradient(90deg, var(--class-glow) 0%, transparent 32%);
+  background: linear-gradient(90deg, var(--subclass-glow) 0%, transparent 32%);
 }
 
 /* Meta: clase y subclase coloreadas */
@@ -1493,9 +1501,9 @@ h1 {
 .card.list-card {
   padding: 16px 16px 16px 18px;
   border: 1px solid var(--line-subtle);
-  border-left: 3px solid var(--class-color);
+  border-left: 3px solid var(--subclass-color);
   border-radius: 6px;
-  background: linear-gradient(100deg, var(--class-glow) 0%, rgba(255, 255, 255, 0.018) 45%, rgba(255, 255, 255, 0.012) 100%);
+  background: linear-gradient(100deg, var(--subclass-glow) 0%, rgba(255, 255, 255, 0.018) 45%, rgba(255, 255, 255, 0.012) 100%);
 }
 .list-card .card-top {
   margin-bottom: 12px;
@@ -1525,9 +1533,9 @@ h1 {
 .alt-item {
   padding: 2px 14px 2px 16px;
   border-bottom: none;
-  border-left: 3px solid var(--class-color);
+  border-left: 3px solid var(--subclass-color);
   border-radius: 0 6px 6px 0;
-  background: linear-gradient(90deg, var(--class-glow) 0%, rgba(255, 255, 255, 0.018) 45%, rgba(255, 255, 255, 0.012) 100%);
+  background: linear-gradient(90deg, var(--subclass-glow) 0%, rgba(255, 255, 255, 0.018) 45%, rgba(255, 255, 255, 0.012) 100%);
 }
 .alt-top {
   padding: 11px 0;
