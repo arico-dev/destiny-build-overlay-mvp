@@ -2013,6 +2013,130 @@ body.admin-modal-open { overflow: hidden; }
   .admin-list-item { flex-direction: column; align-items: flex-start; }
 }
 
+/* ===== Cajas unificadas =====
+   Superficie, borde y radio consistentes en paneles, cards, inputs, chips,
+   inventario y admin. El borde izquierdo de las cards sigue siendo el color
+   de la subclase; los estados (activo/seleccionado) no dependen solo del color. */
+.panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px;
+}
+.card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background-color: var(--bg-input);
+}
+.card.card-primary,
+.card.list-card,
+.card.card-compact,
+.alt-item {
+  border-left: 3px solid var(--subclass-color);
+}
+.alt-item {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+select,
+.text-input,
+.lang-select {
+  border-color: var(--line);
+  border-radius: 8px;
+}
+select:focus-visible,
+.text-input:focus-visible {
+  border-color: rgba(214, 178, 106, 0.7);
+}
+.btn-small {
+  border-radius: 8px;
+  background: var(--bg-input);
+}
+.btn-small:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+.chip {
+  border-radius: 999px;
+}
+.inv-item {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.inv-item.selected {
+  border-color: rgba(214, 178, 106, 0.45);
+  background: rgba(214, 178, 106, 0.08);
+}
+.inv-filter {
+  border: 1px solid var(--line-subtle);
+  border-radius: 999px;
+  background: var(--bg-input);
+}
+.disclosure {
+  border: 1px solid var(--line-subtle);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+  padding: 0 12px;
+  margin-bottom: 12px;
+}
+.view-tabs {
+  background: var(--bg-input);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 3px;
+  border-bottom: 1px solid var(--line);
+}
+.view-tab {
+  border-bottom: none;
+  border-radius: 6px;
+  margin-bottom: 0;
+}
+.reason-pill {
+  border-radius: 999px;
+  border-color: var(--line);
+  background: var(--bg-input);
+}
+.fit-badge {
+  border-radius: 999px;
+}
+.mod-option {
+  border: 1px solid var(--line-subtle);
+  border-radius: 8px;
+  background: var(--bg-input);
+}
+.check-item {
+  border-color: var(--line-subtle);
+  border-radius: 8px;
+  background: var(--bg-input);
+}
+.empty {
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: var(--bg-input);
+  padding: 20px;
+  text-align: center;
+}
+.admin-dialog {
+  border-radius: 14px;
+}
+.admin-fieldset {
+  background: var(--bg-input);
+  border-color: var(--line);
+  border-radius: 10px;
+}
+.admin-check {
+  border: 1px solid var(--line-subtle);
+  border-radius: 999px;
+  padding: 4px 10px 4px 8px;
+  background: var(--bg-surface);
+}
+.admin-check:hover {
+  border-color: #5a6068;
+}
+.admin-list-item {
+  border-color: var(--line);
+  border-radius: 10px;
+}
+
 
 
 
