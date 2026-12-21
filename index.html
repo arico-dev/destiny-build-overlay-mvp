@@ -140,12 +140,12 @@
             <p id="contextPill" class="context"></p>
           </div>
           <div class="view-tabs" role="tablist" aria-label="Vista">
-            <button type="button" class="view-tab active" data-view="recommended" role="tab" aria-selected="true">Recomendadas</button>
-            <button type="button" class="view-tab" data-view="saved" role="tab" aria-selected="false">Guardadas</button>
-            <button type="button" class="view-tab" data-view="popular" role="tab" aria-selected="false">Populares</button>
+            <button type="button" class="view-tab active" data-view="recommended" role="tab" aria-selected="true" aria-controls="recommendations">Recomendadas</button>
+            <button type="button" class="view-tab" data-view="saved" role="tab" aria-selected="false" aria-controls="recommendations">Guardadas</button>
+            <button type="button" class="view-tab" data-view="popular" role="tab" aria-selected="false" aria-controls="recommendations">Populares</button>
           </div>
         </div>
-        <div id="recommendations" class="recommendations" aria-live="polite"></div>
+        <div id="recommendations" class="recommendations" role="tabpanel" aria-labelledby="results-title" aria-live="polite"></div>
       </section>
     </main>
   </div>

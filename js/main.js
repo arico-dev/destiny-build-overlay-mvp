@@ -2020,11 +2020,22 @@
     }
   });
 
-  viewTabs.forEach(tab => {
+  viewTabs.forEach((tab, index) => {
     tab.addEventListener('click', () => {
       clearSharedMode();
       state.view = tab.dataset.view;
       recommend();
+    });
+    tab.addEventListener('keydown', (e) => {
+      let nextIndex = null;
+      if (e.key === 'ArrowRight') nextIndex = (index + 1) % viewTabs.length;
+      else if (e.key === 'ArrowLeft') nextIndex = (index - 1 + viewTabs.length) % viewTabs.length;
+      else if (e.key === 'Home') nextIndex = 0;
+      else if (e.key === 'End') nextIndex = viewTabs.length - 1;
+      if (nextIndex === null) return;
+      e.preventDefault();
+      viewTabs[nextIndex].focus();
+      viewTabs[nextIndex].click();
     });
   });
 

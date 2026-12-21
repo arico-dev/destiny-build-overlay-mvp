@@ -56,6 +56,12 @@ const SUPABASE_ENABLED = !!(SUPABASE_URL && SUPABASE_KEY);
 let supabaseActive = false;
 let likesActive = false;
 let sessionsDbActive = false;
+// TTL de lecturas desde Supabase: sin esto, cada request a builds/admin pega
+// a la BD aunque nada haya cambiado (en serverless se paga red+consulta siempre).
+const SUPABASE_CACHE_TTL_MS = 30000;
+let buildsCacheAt = 0;
+let likesCacheAt = 0;
+let adminsCacheAt = 0;
 // Clave para cifrar los tokens de sesión guardados en Supabase (AES-256-GCM).
 // Sin ella, las sesiones quedan solo en el espejo local del servidor.
 const SESSION_ENCRYPTION_KEY = String(process.env.SESSION_ENCRYPTION_KEY || '').trim();
@@ -306,7 +312,7 @@ function persistAdminBuilds(list) {
 async function maybeBootstrapAdmin(membershipId) {
   const id = String(membershipId || '').trim();
   if (!id || !adminBootstrapAllowed()) return false;
-  if (supabaseActive) { try { await refreshAdminIdsFromDb(); } catch { /* caché local */ } }
+  if (supabaseActive) { try { await refreshAdminIdsFromDbIfStale(true); } catch { /* caché local */ } }
   if (adminIdsCache.size > 0) return false;
   adminIdsCache.add(id);
   try {
@@ -362,6 +368,7 @@ async function sbUpsertBuild(build) {
     body: [{ id: build.id, data: build, updated_at: new Date().toISOString() }],
     prefer: 'resolution=merge-duplicates,return=minimal'
   });
+  buildsCacheAt = Date.now();
 }
 
 async function sbDeleteBuild(id) {
@@ -369,6 +376,7 @@ async function sbDeleteBuild(id) {
     method: 'DELETE',
     prefer: 'return=minimal'
   });
+  buildsCacheAt = Date.now();
 }
 
 async function sbInsertAdmin(membershipId) {
@@ -377,6 +385,7 @@ async function sbInsertAdmin(membershipId) {
     body: [{ membership_id: String(membershipId) }],
     prefer: 'resolution=ignore-duplicates,return=minimal'
   });
+  adminsCacheAt = Date.now();
 }
 
 async function sbUpsertSession(sid, s) {
@@ -450,7 +459,28 @@ function rebuildLikes(rows) {
 async function refreshLikesFromDb() {
   const rows = await sbRequest('build_likes?select=build_id,voter_hash');
   rebuildLikes(rows);
+  likesCacheAt = Date.now();
   return likeCountsCache;
+}
+
+// Variantes con TTL: solo pegan a Supabase si la caché lleva >TTL vencida.
+async function refreshBuildsFromDbIfStale() {
+  if (buildsCacheAt && Date.now() - buildsCacheAt < SUPABASE_CACHE_TTL_MS) return adminBuildsCache;
+  const builds = await refreshBuildsFromDb();
+  buildsCacheAt = Date.now();
+  return builds;
+}
+
+async function refreshLikesFromDbIfStale() {
+  if (likesCacheAt && Date.now() - likesCacheAt < SUPABASE_CACHE_TTL_MS) return likeCountsCache;
+  return refreshLikesFromDb();
+}
+
+async function refreshAdminIdsFromDbIfStale(force = false) {
+  if (!force && adminsCacheAt && Date.now() - adminsCacheAt < SUPABASE_CACHE_TTL_MS) return adminIdsCache;
+  const ids = await refreshAdminIdsFromDb();
+  adminsCacheAt = Date.now();
+  return ids;
 }
 
 async function sbSetLike(buildId, voterHash, liked) {
@@ -466,6 +496,59 @@ async function sbSetLike(buildId, voterHash, liked) {
       prefer: 'return=minimal'
     });
   }
+  likesCacheAt = Date.now();
+}
+
+// Artefactos derivados del manifest (índice de ítems y modificadores) en
+// Supabase Storage: datos públicos del juego, compartidos entre instancias
+// serverless en vez de descargarse completos en cada arranque en frío.
+const ARTIFACT_BUCKET = 'artifacts';
+let artifactBucketReady = false;
+
+async function ensureArtifactBucket() {
+  if (artifactBucketReady) return true;
+  const headers = { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` };
+  const getRes = await fetch(`${SUPABASE_URL}/storage/v1/bucket/${ARTIFACT_BUCKET}`, {
+    headers, signal: AbortSignal.timeout(8000)
+  });
+  if (getRes.ok) { artifactBucketReady = true; return true; }
+  // Ojo: un bucket inexistente devuelve 400 con statusCode 404 en el body.
+  if (getRes.status !== 404 && getRes.status !== 400) throw new Error(`Storage bucket HTTP ${getRes.status}`);
+  const postRes = await fetch(`${SUPABASE_URL}/storage/v1/bucket`, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: ARTIFACT_BUCKET, name: ARTIFACT_BUCKET, public: true }),
+    signal: AbortSignal.timeout(8000)
+  });
+  if (postRes.ok || postRes.status === 409) { artifactBucketReady = true; return true; }
+  throw new Error(`Storage crear bucket HTTP ${postRes.status}`);
+}
+
+async function sbStorageDownload(objectPath) {
+  if (!SUPABASE_ENABLED) return null;
+  const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${ARTIFACT_BUCKET}/${objectPath}`, {
+    headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}` },
+    signal: AbortSignal.timeout(20000)
+  });
+  return res.ok ? res : null;
+}
+
+async function sbStorageUpload(objectPath, bodyText, contentType = 'application/json') {
+  if (!SUPABASE_ENABLED) return false;
+  await ensureArtifactBucket();
+  const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${ARTIFACT_BUCKET}/${objectPath}`, {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+      'Content-Type': contentType,
+      'x-upsert': 'true'
+    },
+    body: bodyText,
+    signal: AbortSignal.timeout(30000)
+  });
+  if (!res.ok) throw new Error(`Storage upload HTTP ${res.status}`);
+  return true;
 }
 
 // Precarga al arrancar: si las tablas existen, Supabase manda (con unión de la
@@ -496,6 +579,8 @@ async function initSupabaseStorage() {
       if (!remoteAdmins.has(id)) await sbInsertAdmin(id);
     }
     supabaseActive = true;
+    buildsCacheAt = Date.now();
+    adminsCacheAt = Date.now();
     // Likes: si la tabla aún no existe, builds/admins siguen funcionando.
     try {
       await refreshLikesFromDb();
@@ -865,7 +950,7 @@ async function getAdminAuth(req) {
   if (!s.membershipId) {
     return { ok: false, status: 401, error: 'reauth', message: 'No se pudo verificar tu cuenta de Bungie. Vuelve a conectar.' };
   }
-  if (supabaseActive) { try { await refreshAdminIdsFromDb(); } catch { /* caché local */ } }
+  if (supabaseActive) { try { await refreshAdminIdsFromDbIfStale(); } catch { /* caché local */ } }
   if (!isAdminMembership(s.membershipId)) {
     return { ok: false, status: 403, error: 'forbidden', message: 'Esta cuenta de Bungie no tiene permiso de administrador.' };
   }
@@ -906,6 +991,19 @@ async function fetchJson(url) {
   return r.json();
 }
 
+function writeLocalItemIndex(indexPath, index) {
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    fs.writeFileSync(indexPath, JSON.stringify(index), 'utf8');
+    const indexName = path.basename(indexPath);
+    for (const f of fs.readdirSync(CACHE_DIR)) {
+      if (f.startsWith('items-index-') && f !== indexName) {
+        try { fs.unlinkSync(path.join(CACHE_DIR, f)); } catch { /* ignore */ }
+      }
+    }
+  } catch { /* cache write failures are non-fatal */ }
+}
+
 async function getItemIndex(apiKey) {
   const mRes = await fetch(`${BUNGIE}/Platform/Destiny2/Manifest/`, {
     headers: { 'X-API-Key': apiKey, 'Accept': 'application/json' }
@@ -925,6 +1023,22 @@ async function getItemIndex(apiKey) {
       itemIndexCache = { version, data };
       return data;
     } catch { /* re-download below */ }
+  }
+
+  if (SUPABASE_ENABLED) {
+    try {
+      const artRes = await sbStorageDownload(`items-index/${indexName}`);
+      if (artRes) {
+        const data = await artRes.json().catch(() => null);
+        if (data && typeof data === 'object' && !Array.isArray(data) && Object.keys(data).length > 1000) {
+          itemIndexCache = { version, data };
+          writeLocalItemIndex(indexPath, data);
+          return data;
+        }
+      }
+    } catch (e) {
+      console.warn('[storage] Artefacto de índice no disponible:', e.message);
+    }
   }
 
   const paths = mJson.Response.jsonWorldComponentContentPaths || {};
@@ -969,16 +1083,15 @@ async function getItemIndex(apiKey) {
     };
   }
 
-  try {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
-    fs.writeFileSync(indexPath, JSON.stringify(index), 'utf8');
-    // remove older index files (versiones anteriores del manifest o del esquema)
-    for (const f of fs.readdirSync(CACHE_DIR)) {
-      if (f.startsWith('items-index-') && f !== indexName) {
-        try { fs.unlinkSync(path.join(CACHE_DIR, f)); } catch { /* ignore */ }
-      }
+  writeLocalItemIndex(indexPath, index);
+
+  if (SUPABASE_ENABLED) {
+    try {
+      await sbStorageUpload(`items-index/${indexName}`, JSON.stringify(index));
+    } catch (e) {
+      console.warn('[storage] No se pudo subir el artefacto de índice:', e.message);
     }
-  } catch { /* cache write failures are non-fatal */ }
+  }
 
   itemIndexCache = { version, data: index };
   return index;
@@ -1191,7 +1304,7 @@ async function handler(req, res) {
       }
       const hasSession = !!s;
       const expired = hasSession && !active;
-      if (active && supabaseActive) { try { await refreshAdminIdsFromDb(); } catch { /* caché local */ } }
+      if (active && supabaseActive) { try { await refreshAdminIdsFromDbIfStale(); } catch { /* caché local */ } }
       return sendJson(res, 200, {
         connected: active,
         expired,
@@ -1222,10 +1335,10 @@ async function handler(req, res) {
     if (pathname === '/api/builds' && req.method === 'GET') {
       if (!checkRateLimit('builds-read', req, res)) return;
       if (supabaseActive) {
-        try { await refreshBuildsFromDb(); } catch (e) { console.warn('[storage] GET builds desde Supabase:', e.message); }
+        try { await refreshBuildsFromDbIfStale(); } catch (e) { console.warn('[storage] GET builds desde Supabase:', e.message); }
       }
       if (likesActive) {
-        try { await refreshLikesFromDb(); }
+        try { await refreshLikesFromDbIfStale(); }
         catch (e) { likesActive = false; console.warn('[storage] GET likes desde Supabase:', e.message); }
       }
       const voterHash = likesActive ? getVoterHash(req, null) : null;
@@ -1285,7 +1398,7 @@ async function handler(req, res) {
         return sendJson(res, 403, { error: 'origin', message: 'Origen no permitido.' });
       }
       if (supabaseActive) {
-        try { await refreshBuildsFromDb(); }
+        try { await refreshBuildsFromDbIfStale(); }
         catch (e) { console.warn('[storage] Admin builds desde Supabase:', e.message); }
       }
       const list = loadAdminBuilds();
@@ -1517,6 +1630,21 @@ async function handler(req, res) {
         const cacheKey = `${version}:${lang}`;
         if (modCache.has(cacheKey)) return sendJson(res, 200, { version, lang, modifiers: modCache.get(cacheKey), source: 'cache' });
 
+        if (SUPABASE_ENABLED) {
+          try {
+            const artRes = await sbStorageDownload(`modifiers/modifiers-${version}-${lang}.json`);
+            if (artRes) {
+              const data = await artRes.json().catch(() => null);
+              if (Array.isArray(data) && data.length > 10) {
+                modCache.set(cacheKey, data);
+                return sendJson(res, 200, { version, lang, modifiers: data, source: 'storage' });
+              }
+            }
+          } catch (e) {
+            console.warn('[storage] Artefacto de modificadores no disponible:', e.message);
+          }
+        }
+
         const paths = mJson.Response.jsonWorldComponentContentPaths || {};
         const langPaths = paths[lang] || paths.en || {};
         const defPath = langPaths.DestinyActivityModifierDefinition;
@@ -1534,6 +1662,13 @@ async function handler(req, res) {
           .sort((a, b) => a.name.localeCompare(b.name));
 
         modCache.set(cacheKey, mods);
+        if (SUPABASE_ENABLED) {
+          try {
+            await sbStorageUpload(`modifiers/modifiers-${version}-${lang}.json`, JSON.stringify(mods));
+          } catch (e) {
+            console.warn('[storage] No se pudo subir el artefacto de modificadores:', e.message);
+          }
+        }
         return sendJson(res, 200, { version, lang, modifiers: mods, source: 'manifest' });
       } catch (e) {
         console.error('Manifest modifiers error:', e.message);
@@ -1557,7 +1692,10 @@ async function handler(req, res) {
       return res.end('Not found');
     }
     const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, { 'content-type': MIME[ext] || 'application/octet-stream', 'cache-control': 'no-store' });
+    const cacheControl = (ext === '.js' || ext === '.css')
+      ? 'public, max-age=300, stale-while-revalidate=86400'
+      : (ext === '.png' || ext === '.html' ? 'no-store' : 'no-store');
+    res.writeHead(200, { 'content-type': MIME[ext] || 'application/octet-stream', 'cache-control': cacheControl });
     fs.createReadStream(filePath).pipe(res);
   } catch (err) {
     console.error('Server error:', err);

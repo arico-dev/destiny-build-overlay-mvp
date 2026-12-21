@@ -38,3 +38,7 @@ create table if not exists public.sessions (
 );
 
 alter table public.sessions enable row level security;
+
+-- Indices para el reaper de sesiones y el orden de builds.
+create index if not exists sessions_expires_at_idx on public.sessions (expires_at);
+create index if not exists admin_builds_created_at_idx on public.admin_builds (created_at);
