@@ -1106,7 +1106,7 @@ summary:focus-visible {
   --c-arc: #6cc9ff;
   --c-void: #b58cff;
   --c-strand: #72d98d;
-  --c-stasis: #8fd4f2;
+  --c-stasis: #5b8cff;
   --c-prismatic: #ff9fd0;
   --c-heart: #ff8fa8;
   --c-cyan: #6ad5e8;
@@ -1188,7 +1188,7 @@ h1 {
 [data-subclass-key="arc"] { --subclass-color: var(--c-arc); --subclass-glow: rgba(108, 201, 255, 0.16); }
 [data-subclass-key="void"] { --subclass-color: var(--c-void); --subclass-glow: rgba(181, 140, 255, 0.17); }
 [data-subclass-key="strand"] { --subclass-color: var(--c-strand); --subclass-glow: rgba(114, 217, 141, 0.16); }
-[data-subclass-key="stasis"] { --subclass-color: var(--c-stasis); --subclass-glow: rgba(143, 212, 242, 0.16); }
+[data-subclass-key="stasis"] { --subclass-color: var(--c-stasis); --subclass-glow: rgba(91, 140, 255, 0.18); }
 [data-subclass-key="prismatic"] { --subclass-color: var(--c-prismatic); --subclass-glow: rgba(255, 159, 208, 0.16); }
 [data-subclass-key="any"] { --subclass-color: var(--c-any); --subclass-glow: rgba(214, 178, 106, 0.12); }
 
