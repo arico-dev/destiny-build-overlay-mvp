@@ -1660,7 +1660,7 @@
       const res = await fetch('/api/oauth/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clientId: '', apiKey: '', redirectUri: location.origin + '/' })
+        body: JSON.stringify({ clientId: '', apiKey: '', redirectUri: location.origin + '/oauth/callback' })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.message || data?.error || `HTTP ${res.status}`);

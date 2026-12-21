@@ -1164,7 +1164,8 @@ async function handler(req, res) {
         } else {
           const proto = isSecureRequest(req) ? 'https' : 'http';
           const host = String(req.headers['x-forwarded-host'] || req.headers.host || `${HOST}:${PORT}`).split(',')[0].trim();
-          redirectUri = `${proto}://${host}/`;
+          // Ojo: la raíz la sirve el estático en Vercel; el callback va a ruta dedicada.
+          redirectUri = `${proto}://${host}/oauth/callback`;
         }
         try {
           if (new URL(redirectUri).protocol !== 'https:') throw new Error('https');
