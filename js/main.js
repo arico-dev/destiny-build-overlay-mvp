@@ -20,6 +20,7 @@
   const statusEl = $('status');
   const contextPill = $('contextPill');
   const viewTabs = Array.from(document.querySelectorAll('[data-view]'));
+  const langSelect = $('langSelect');
   const loginBtn = $('loginBtn');
   const logoutBtn = $('logoutBtn');
   const userChip = $('userChip');
@@ -416,21 +417,34 @@
     }
   };
 
+  // Español de España = base; Español LATAM/MX hereda la base y solo el
+  // locale del manifest cambia (los nombres MX vienen del servidor).
+  UI['es-es'] = UI.es;
+  UI['es-mx'] = { ...UI.es };
+
+  function langVariant(code) {
+    const c = String(code || '').toLowerCase().trim();
+    if (!c) return '';
+    if (c.startsWith('en')) return 'en';
+    if (c === 'es-mx' || c.startsWith('es-419')) return 'es-mx';
+    if (c.startsWith('es-es')) return 'es-es';
+    if (c.startsWith('es-')) return 'es-mx';
+    if (c === 'es') return 'es-mx';
+    return '';
+  }
+
   function detectLang() {
     try {
       const params = new URLSearchParams(location.search);
-      const forced = (params.get('lang') || localStorage.getItem('d2-lang') || '').toLowerCase();
-      if (forced.startsWith('en')) return 'en';
-      if (forced.startsWith('es')) return 'es';
+      const forced = langVariant(params.get('lang') || localStorage.getItem('d2-lang') || '');
+      if (forced) return forced;
     } catch {}
     const prefs = Array.isArray(navigator.languages) && navigator.languages.length ? navigator.languages : [navigator.language || 'es'];
     for (const l of prefs) {
-      const code = String(l || '').toLowerCase();
-      if (code.startsWith('es')) return 'es';
-      if (code.startsWith('en')) return 'en';
+      const v = langVariant(l);
+      if (v) return v;
     }
-    // fallback: preserve original Spanish UI
-    return 'es';
+    return 'es-mx';
   }
 
   const LANG = detectLang();
@@ -758,7 +772,11 @@
 
   function normalizeInventoryItem(raw) {
     if (!raw || raw.hash == null) return null;
-    const name = String(raw.name || raw.nameEn || '').trim();
+    const name = String(
+      LANG === 'en' ? (raw.nameEn || raw.name || '')
+      : LANG === 'es-mx' ? (raw.nameMx || raw.name || raw.nameEn || '')
+      : (raw.name || raw.nameEn || '')
+    ).trim();
     if (!name) return null;
     const toInt = (v, def) => { const n = Number(v); return Number.isFinite(n) ? n : def; };
     const itemType = toInt(raw.itemType, -1);
@@ -768,6 +786,7 @@
       hash: raw.hash,
       name,
       nameEn: String(raw.nameEn || name),
+      nameMx: String(raw.nameMx || raw.name || name),
       icon: typeof raw.icon === 'string' ? raw.icon : '',
       itemType,
       itemTypeDisplayName: String(raw.itemTypeDisplayName || ''),
@@ -1522,7 +1541,7 @@
     manifestAutoTried = true;
     try {
       const params = new URLSearchParams();
-      params.set('lang', LANG === 'en' ? 'en' : 'es');
+      params.set('lang', LANG);
       const res = await fetch(`/api/manifest/modifiers?${params.toString()}`);
       const ct = res.headers.get('content-type') || '';
       if (!ct.includes('application/json')) {
@@ -1796,7 +1815,7 @@
     let needsReauth = false;
     try {
       const params = new URLSearchParams();
-      params.set('lang', LANG === 'en' ? 'en' : 'es');
+      params.set('lang', LANG);
       const res = await fetch(`/api/profile?${params.toString()}`);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -1860,6 +1879,7 @@
 
     // Topbar
     setText('.kicker', 'Destiny 2');
+    if (langSelect) langSelect.value = LANG;
     setText('#config-title', LANG==='en' ? 'Activity' : 'Actividad');
     setText('#results-title', LANG==='en' ? 'Builds' : 'Builds');
 
@@ -2135,6 +2155,16 @@
   }
 
   // Login propio + importar inventario (las credenciales viven en el servidor)
+  if (langSelect) langSelect.addEventListener('change', () => {
+    const v = langSelect.value;
+    if (!v) return;
+    try {
+      localStorage.setItem('d2-lang', v);
+      const u = new URL(location.href);
+      u.searchParams.set('lang', v);
+      location.href = u.toString();
+    } catch { location.reload(); }
+  });
   if (loginBtn) loginBtn.addEventListener('click', () => startOAuth());
   if (logoutBtn) logoutBtn.addEventListener('click', disconnectOAuth);
   if (importBtn) importBtn.addEventListener('click', importInventory);
@@ -2286,8 +2316,9 @@
     if (cls) bits.push(cls);
     return {
       id: String(raw.id),
-      name: String(raw.name),
+      name: String(LANG === 'en' ? (raw.nameEn || raw.name) : LANG === 'es-mx' ? (raw.nameMx || raw.name) : raw.name),
       nameEn: String(raw.nameEn || raw.name),
+      nameMx: String(raw.nameMx || raw.name),
       icon: String(raw.icon || ''),
       hash: raw.hash != null ? String(raw.hash) : null,
       itemType: raw.itemType,

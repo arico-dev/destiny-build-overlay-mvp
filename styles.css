@@ -97,6 +97,16 @@ h1 {
   font-size: 13px;
   white-space: nowrap;
 }
+.lang-select {
+  background: var(--bg-input);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 6px;
+  cursor: pointer;
+}
 .auth-status {
   position: fixed;
   left: 50%;

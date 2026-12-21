@@ -1027,7 +1027,7 @@ function isSameOriginRequest(req) {
 // ---------- Manifest item definitions (cached) ----------
 // v2: nombre en español (si está disponible) + nombre en inglés para mapear el catálogo,
 // además de rareza (tierType), tipo y clase para filtrar el inventario en la UI.
-const ITEM_INDEX_SCHEMA = 'v2';
+const ITEM_INDEX_SCHEMA = 'v3';
 let itemIndexCache = { version: null, data: null };
 const modCache = new Map(); // `${version}:${lang}` -> modifiers list
 
@@ -1097,35 +1097,51 @@ async function getItemIndex(apiKey) {
   const paths = mJson.Response.jsonWorldComponentContentPaths || {};
   const enPaths = paths.en || {};
   const esPaths = paths.es || paths['es-mx'] || enPaths;
+  const mxPaths = paths['es-mx'] || esPaths;
   const enItemPath = enPaths.DestinyInventoryItemDefinition;
   const esItemPath = esPaths.DestinyInventoryItemDefinition;
+  const mxItemPath = mxPaths.DestinyInventoryItemDefinition;
   if (!enItemPath) throw new Error('No se encontró DestinyInventoryItemDefinition en el manifest');
 
   const enUrl = manifestUrl(enItemPath);
   const esUrl = esItemPath ? manifestUrl(esItemPath) : enUrl;
-  let defsEn;
-  let defsEs = null;
-  if (esUrl !== enUrl) {
-    const [enResult, esResult] = await Promise.allSettled([fetchJson(enUrl), fetchJson(esUrl)]);
-    if (enResult.status !== 'fulfilled') {
-      throw new Error('No se pudieron descargar las definiciones de ítems (' + (enResult.reason?.message || 'error') + ')');
+  const mxUrl = mxItemPath ? manifestUrl(mxItemPath) : esUrl;
+  const downloadCache = new Map();
+  const loadDefs = (url) => {
+    if (!downloadCache.has(url)) {
+      downloadCache.set(url, fetchJson(url).then(
+        value => ({ status: 'fulfilled', value }),
+        reason => ({ status: 'rejected', reason })
+      ));
     }
-    defsEn = enResult.value;
-    if (esResult.status === 'fulfilled') defsEs = esResult.value;
-    else console.warn('No se pudo descargar el manifest en español; usando nombres en inglés:', esResult.reason?.message || 'error');
-  } else {
-    defsEn = await fetchJson(enUrl);
+    return downloadCache.get(url);
+  };
+  const enResult = await loadDefs(enUrl);
+  if (enResult.status !== 'fulfilled') {
+    throw new Error('No se pudieron descargar las definiciones de ítems (' + (enResult.reason?.message || 'error') + ')');
   }
+  const defsEn = enResult.value;
+  const esResult = await loadDefs(esUrl);
+  let defsEs = null;
+  if (esResult.status === 'fulfilled') defsEs = esResult.value;
+  else console.warn('No se pudo descargar el manifest en español; usando nombres en inglés:', esResult.reason?.message || 'error');
+  const mxResult = await loadDefs(mxUrl);
+  let defsMx = null;
+  if (mxResult.status === 'fulfilled') defsMx = mxResult.value;
+  else console.warn('No se pudo descargar el manifest es-mx; usando nombres es/en:', mxResult.reason?.message || 'error');
 
   const index = {};
   for (const [hash, def] of Object.entries(defsEn || {})) {
     const esDef = defsEs ? defsEs[hash] : null;
+    const mxDef = defsMx ? defsMx[hash] : null;
     const nameEn = def?.displayProperties?.name || '';
     const nameEs = esDef?.displayProperties?.name || '';
     const name = nameEs || nameEn;
     if (!name) continue;
+    const nameMx = mxDef?.displayProperties?.name || nameEs || nameEn;
     index[hash] = {
       name,
+      nameMx,
       nameEn: nameEn || name,
       icon: def?.displayProperties?.icon || esDef?.displayProperties?.icon || '',
       itemType: def?.itemType ?? -1,
@@ -1463,7 +1479,7 @@ async function handler(req, res) {
           matches = entries
             .filter(([, def]) => def && (def.itemType === 2 || def.itemType === 3))
             .filter(([, def]) => {
-              const hay = normalizeSearchText(`${def.name || ''} ${def.nameEn || ''} ${def.itemTypeDisplayName || ''}`);
+              const hay = normalizeSearchText(`${def.name || ''} ${def.nameMx || ''} ${def.nameEn || ''} ${def.itemTypeDisplayName || ''}`);
               return hay.includes(q);
             })
             .sort(([ha, a], [hb, b]) => {
@@ -1481,6 +1497,7 @@ async function handler(req, res) {
           id: `itm_${hash}`,
           hash: String(hash),
           name: def.name || '',
+          nameMx: def.nameMx || def.name || '',
           nameEn: def.nameEn || def.name || '',
           icon: def.icon ? (String(def.icon).startsWith('http') ? def.icon : `${BUNGIE}${def.icon}`) : '',
           itemType: def.itemType,
@@ -1639,6 +1656,7 @@ async function handler(req, res) {
         ownedItems.push({
           hash,
           name: def.name,
+          nameMx: def.nameMx || def.name,
           nameEn: def.nameEn || def.name,
           icon: def.icon,
           itemType: def.itemType,
@@ -1722,7 +1740,8 @@ async function handler(req, res) {
     // ---- Bungie manifest -> activity modifiers (JSON) ----
     if (pathname === '/api/manifest/modifiers' && req.method === 'GET') {
       if (!checkRateLimit('manifest', req, res)) return;
-      const lang = (url.searchParams.get('lang') || 'es').toLowerCase().startsWith('en') ? 'en' : 'es';
+      const langRaw = String(url.searchParams.get('lang') || 'es').toLowerCase();
+      const lang = langRaw.startsWith('en') ? 'en' : (langRaw === 'es-mx' || langRaw === 'es-419' ? 'es-mx' : 'es');
       const apiKey = String(process.env.BUNGIE_API_KEY || '').trim();
       if (!apiKey) return sendJson(res, 400, { error: 'missing_api_key', message: 'Missing API key' });
       try {
@@ -1750,7 +1769,7 @@ async function handler(req, res) {
         }
 
         const paths = mJson.Response.jsonWorldComponentContentPaths || {};
-        const langPaths = paths[lang] || paths.en || {};
+        const langPaths = paths[lang] || paths.es || paths.en || {};
         const defPath = langPaths.DestinyActivityModifierDefinition;
         if (!defPath) throw new Error('DestinyActivityModifierDefinition not found in manifest');
         const defs = await fetchJson(manifestUrl(defPath));
