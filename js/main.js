@@ -447,7 +447,7 @@
     return 'es-mx';
   }
 
-  const LANG = detectLang();
+  let LANG = detectLang();
   const t = (key, ...args) => {
     const v = (UI[LANG] && UI[LANG][key]) ?? UI.es[key] ?? key;
     return typeof v === 'function' ? v(...args) : v;
@@ -785,6 +785,7 @@
     return {
       hash: raw.hash,
       name,
+      nameEs: String(raw.name || raw.nameEn || ''),
       nameEn: String(raw.nameEn || name),
       nameMx: String(raw.nameMx || raw.name || name),
       icon: typeof raw.icon === 'string' ? raw.icon : '',
@@ -796,6 +797,18 @@
       equipped: !!raw.equipped,
       count: Math.max(1, toInt(raw.count, 1))
     };
+  }
+
+  // Al cambiar de idioma en sitio, recalcular el nombre visible desde los
+  // campos por variante ya guardados (sin reimportar el inventario).
+  function refreshInventoryItemNames() {
+    for (const it of state.inventory) {
+      it.name = LANG === 'en'
+        ? (it.nameEn || it.name)
+        : LANG === 'es-mx'
+          ? (it.nameMx || it.nameEs || it.name)
+          : (it.nameEs || it.name);
+    }
   }
 
   function isExoticItem(it) {
@@ -2158,18 +2171,44 @@
     if (appEl) appEl.classList.toggle('compact', true);
   }
 
+  // Cambio de idioma en sitio (sin recargar la página): re-render en el nuevo
+  // LANG conservando estado vivo (checks del admin, selección, scroll).
+  function setLanguage(v) {
+    if (!v || v === LANG) return;
+    LANG = v;
+    try {
+      localStorage.setItem('d2-lang', v);
+      const u = new URL(location.href);
+      u.searchParams.set('lang', v);
+      history.replaceState({}, '', u.toString());
+    } catch { /* ignore */ }
+    const savedChecks = {
+      abFocus: checkedValues('abFocus'),
+      abTags: checkedValues('abTags'),
+      abCounters: checkedValues('abCounters')
+    };
+    applyLangToStaticUI();
+    renderActivityOptions();
+    renderVariantOptions();
+    renderModifiers();
+    refreshInventoryItemNames();
+    renderInventory();
+    updateInventoryMeta();
+    renderAdminChoices();
+    setCheckedValues('abFocus', savedChecks.abFocus);
+    setCheckedValues('abTags', savedChecks.abTags);
+    setCheckedValues('abCounters', savedChecks.abCounters);
+    syncItemPickers();
+    renderAdminList();
+    recommend();
+    manifestAutoTried = false;
+    loadRealModifiers();
+    refreshOAuthStatus().catch(() => {});
+  }
+
   // Login propio + importar inventario (las credenciales viven en el servidor)
   for (const flag of langFlags) {
-    flag.addEventListener('click', () => {
-      const v = flag.dataset.lang;
-      if (!v || v === LANG) return;
-      try {
-        localStorage.setItem('d2-lang', v);
-        const u = new URL(location.href);
-        u.searchParams.set('lang', v);
-        location.href = u.toString();
-      } catch { location.reload(); }
-    });
+    flag.addEventListener('click', () => setLanguage(flag.dataset.lang));
   }
   if (loginBtn) loginBtn.addEventListener('click', () => startOAuth());
   if (logoutBtn) logoutBtn.addEventListener('click', disconnectOAuth);
@@ -2324,6 +2363,7 @@
       id: String(raw.id),
       name: String(LANG === 'en' ? (raw.nameEn || raw.name) : LANG === 'es-mx' ? (raw.nameMx || raw.name) : raw.name),
       nameEn: String(raw.nameEn || raw.name),
+      nameEs: String(raw.name || ''),
       nameMx: String(raw.nameMx || raw.name),
       icon: String(raw.icon || ''),
       hash: raw.hash != null ? String(raw.hash) : null,
@@ -2333,6 +2373,16 @@
       classType: raw.classType,
       metaText: bits.filter(Boolean).join(' · ')
     };
+  }
+
+  function pickerDisplayName(it) {
+    const cat = itemById(it.id);
+    if (cat) return catalogDisplayName(cat);
+    return LANG === 'en'
+      ? (it.nameEn || it.name)
+      : LANG === 'es-mx'
+        ? (it.nameMx || it.nameEs || it.name)
+        : (it.nameEs || it.name);
   }
 
   function renderPickerResults(kind) {
@@ -2346,7 +2396,7 @@
       const icon = it.icon
         ? `<img class="admin-picker-icon" src="${escapeAttr(it.icon)}" alt="" loading="lazy">`
         : `<span class="admin-picker-icon admin-picker-icon--empty" aria-hidden="true">◆</span>`;
-      return `<button type="button" class="admin-picker-result${disabled ? ' is-disabled' : ''}" data-picker-add="${kind}" data-item-id="${escapeAttr(it.id)}" ${disabled ? 'disabled' : ''}>${icon}<span class="admin-picker-main"><span class="admin-picker-name">${escapeHtml(it.name)}</span><span class="admin-picker-meta">${escapeHtml(it.metaText || '')}</span></span></button>`;
+      return `<button type="button" class="admin-picker-result${disabled ? ' is-disabled' : ''}" data-picker-add="${kind}" data-item-id="${escapeAttr(it.id)}" ${disabled ? 'disabled' : ''}>${icon}<span class="admin-picker-main"><span class="admin-picker-name">${escapeHtml(pickerDisplayName(it))}</span><span class="admin-picker-meta">${escapeHtml(it.metaText || '')}</span></span></button>`;
     }).join('');
   }
 
@@ -2356,7 +2406,8 @@
     if (!els.selected) return;
     els.selected.innerHTML = [...st.selected.values()].map(it => {
       const icon = it.icon ? `<img src="${escapeAttr(it.icon)}" alt="" loading="lazy">` : '';
-      return `<span class="admin-picker-chip">${icon}<span>${escapeHtml(it.name)}</span><button type="button" data-picker-remove="${kind}" data-item-id="${escapeAttr(it.id)}" aria-label="${escapeHtml(t('adminRemoveItem'))}: ${escapeHtml(it.name)}">×</button></span>`;
+      const displayName = pickerDisplayName(it);
+      return `<span class="admin-picker-chip">${icon}<span>${escapeHtml(displayName)}</span><button type="button" data-picker-remove="${kind}" data-item-id="${escapeAttr(it.id)}" aria-label="${escapeHtml(t('adminRemoveItem'))}: ${escapeHtml(displayName)}">×</button></span>`;
     }).join('');
   }
 

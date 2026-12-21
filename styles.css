@@ -96,6 +96,15 @@ h1 {
   font-weight: 600;
   font-size: 13px;
   white-space: nowrap;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.auth-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 168px;
 }
 .lang-switch {
   display: inline-flex;
