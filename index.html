@@ -15,11 +15,11 @@
         <h1>Build Advisor</h1>
       </div>
       <div class="topbar-right">
-        <select id="langSelect" class="lang-select" aria-label="Idioma / Language">
-          <option value="es-es">ES-ES</option>
-          <option value="es-mx">ES-MX</option>
-          <option value="en">EN</option>
-        </select>
+        <div class="lang-switch" role="group" aria-label="Idioma / Language">
+          <button type="button" class="lang-flag" data-lang="es-es" aria-pressed="false" aria-label="Español (España)" title="Español (España)"><svg viewBox="0 0 24 16" aria-hidden="true"><rect width="24" height="16" fill="#aa151b"/><rect y="4" width="24" height="8" fill="#f1bf00"/></svg><span class="sr-only">ES-ES</span></button>
+          <button type="button" class="lang-flag" data-lang="es-mx" aria-pressed="false" aria-label="Español (México)" title="Español (México)"><svg viewBox="0 0 24 16" aria-hidden="true"><rect width="24" height="16" fill="#ffffff"/><rect width="8" height="16" fill="#006847"/><rect x="16" width="8" height="16" fill="#ce1126"/><circle cx="12" cy="8" r="2.2" fill="#9c7a3c"/><circle cx="12" cy="8" r="1.1" fill="#5b7f3c"/></svg><span class="sr-only">ES-MX</span></button>
+          <button type="button" class="lang-flag" data-lang="en" aria-pressed="false" aria-label="English (US)" title="English (US)"><svg viewBox="0 0 26 14" aria-hidden="true"><rect width="26" height="14" fill="#b22234"/><rect y="2" width="26" height="2" fill="#ffffff"/><rect y="6" width="26" height="2" fill="#ffffff"/><rect y="10" width="26" height="2" fill="#ffffff"/><rect width="11" height="8" fill="#3c3b6e"/><circle cx="2.5" cy="2" r="0.8" fill="#ffffff"/><circle cx="5.5" cy="2" r="0.8" fill="#ffffff"/><circle cx="8.5" cy="2" r="0.8" fill="#ffffff"/><circle cx="2.5" cy="5" r="0.8" fill="#ffffff"/><circle cx="5.5" cy="5" r="0.8" fill="#ffffff"/><circle cx="8.5" cy="5" r="0.8" fill="#ffffff"/></svg><span class="sr-only">EN</span></button>
+        </div>
         <button type="button" id="loginBtn" class="btn-small">Iniciar sesión</button>
         <span id="userChip" class="user-chip" hidden>
           <span id="userName" class="user-name"></span>

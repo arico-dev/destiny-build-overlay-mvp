@@ -20,7 +20,7 @@
   const statusEl = $('status');
   const contextPill = $('contextPill');
   const viewTabs = Array.from(document.querySelectorAll('[data-view]'));
-  const langSelect = $('langSelect');
+  const langFlags = Array.from(document.querySelectorAll('[data-lang]'));
   const loginBtn = $('loginBtn');
   const logoutBtn = $('logoutBtn');
   const userChip = $('userChip');
@@ -1879,7 +1879,11 @@
 
     // Topbar
     setText('.kicker', 'Destiny 2');
-    if (langSelect) langSelect.value = LANG;
+    for (const flag of langFlags) {
+      const active = flag.dataset.lang === LANG;
+      flag.classList.toggle('is-active', active);
+      flag.setAttribute('aria-pressed', String(active));
+    }
     setText('#config-title', LANG==='en' ? 'Activity' : 'Actividad');
     setText('#results-title', LANG==='en' ? 'Builds' : 'Builds');
 
@@ -2155,16 +2159,18 @@
   }
 
   // Login propio + importar inventario (las credenciales viven en el servidor)
-  if (langSelect) langSelect.addEventListener('change', () => {
-    const v = langSelect.value;
-    if (!v) return;
-    try {
-      localStorage.setItem('d2-lang', v);
-      const u = new URL(location.href);
-      u.searchParams.set('lang', v);
-      location.href = u.toString();
-    } catch { location.reload(); }
-  });
+  for (const flag of langFlags) {
+    flag.addEventListener('click', () => {
+      const v = flag.dataset.lang;
+      if (!v || v === LANG) return;
+      try {
+        localStorage.setItem('d2-lang', v);
+        const u = new URL(location.href);
+        u.searchParams.set('lang', v);
+        location.href = u.toString();
+      } catch { location.reload(); }
+    });
+  }
   if (loginBtn) loginBtn.addEventListener('click', () => startOAuth());
   if (logoutBtn) logoutBtn.addEventListener('click', disconnectOAuth);
   if (importBtn) importBtn.addEventListener('click', importInventory);

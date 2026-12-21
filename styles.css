@@ -97,15 +97,71 @@ h1 {
   font-size: 13px;
   white-space: nowrap;
 }
-.lang-select {
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   background: var(--bg-input);
   border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px;
+}
+.lang-flag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  opacity: 0.55;
+  filter: grayscale(0.35);
+}
+.lang-flag svg {
+  width: 20px;
+  height: 14px;
+  display: block;
+  border-radius: 2px;
+}
+.lang-flag:hover { opacity: 0.85; }
+.lang-flag.is-active {
+  opacity: 1;
+  filter: none;
+  border-color: var(--accent);
+  background: rgba(255, 255, 255, 0.06);
+}
+/* Acciones de la topbar sin caja: texto directo, hover con subrayado */
+.topbar-right .btn-small {
+  background: transparent;
+  border-color: transparent;
   border-radius: 6px;
-  color: var(--text-soft);
-  font-size: 12px;
+  padding: 6px 8px;
+}
+.topbar-right .btn-small:hover {
+  background: transparent;
+  border-color: transparent;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#loginBtn {
+  color: var(--text);
   font-weight: 600;
-  padding: 5px 6px;
-  cursor: pointer;
+}
+#loginBtn:hover { color: var(--accent); }
+#logoutBtn { color: var(--text-muted); }
+#logoutBtn:hover { color: var(--text); }
+.admin-open-btn {
+  border-color: transparent;
+  color: var(--accent);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.admin-open-btn:hover {
+  border-color: transparent;
+  color: var(--focus);
+  background: transparent;
 }
 .auth-status {
   position: fixed;
@@ -2038,8 +2094,7 @@ body.admin-modal-open { overflow: hidden; }
   background-color: rgba(255, 255, 255, 0.03);
 }
 select,
-.text-input,
-.lang-select {
+.text-input {
   border-color: var(--line);
   border-radius: 8px;
 }
