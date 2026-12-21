@@ -717,7 +717,7 @@
     }
     const rows = addable.slice(0, LIMIT).map(m => {
       const label = loc(m.label || m.name || '');
-      const icon = m.icon ? `<img class="mod-icon" src="${escapeAttr(m.icon)}" alt="" aria-hidden="true" loading="lazy" />` : '';
+      const icon = m.icon ? `<img class="mod-icon${/^https?:\/\//i.test(m.icon) ? '' : ' mod-icon-local'}" src="${escapeAttr(m.icon)}" alt="" aria-hidden="true" loading="lazy" />` : '';
       return `<button type="button" class="mod-option" data-add-mod="${escapeAttr(m.id)}" title="${escapeAttr(label)}">${icon}<span>${escapeHtml(label)}</span></button>`;
     }).join('');
     const more = addable.length > LIMIT ? `<p class="mod-empty">${escapeHtml(t('modsRefine'))}</p>` : '';
@@ -742,7 +742,7 @@
     }
     const chipHtml = (mod) => {
       const active = state.selectedMods.has(mod.id);
-      const icon = mod.icon ? `<img class="mod-icon" src="${escapeAttr(mod.icon)}" alt="" aria-hidden="true" />` : '';
+      const icon = mod.icon ? `<img class="mod-icon${/^https?:\/\//i.test(mod.icon) ? '' : ' mod-icon-local'}" src="${escapeAttr(mod.icon)}" alt="" aria-hidden="true" />` : '';
       const label = loc(mod.label);
       const tag = buckets.has(mod.tag) ? mod.tag : 'other';
       return `<button type="button" class="chip ${active ? 'active' : ''} ${mod.icon ? 'chip-icon' : ''}" data-mod="${escapeAttr(mod.id)}" data-mod-tag="${escapeAttr(tag)}" aria-pressed="${active}" aria-label="${escapeAttr(label)}" title="${escapeAttr(label)}">${icon}<span class="chip-label">${escapeHtml(label)}</span></button>`;

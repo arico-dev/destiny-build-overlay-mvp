@@ -1328,6 +1328,10 @@ h1 {
   filter: grayscale(1);
   opacity: 1;
 }
+/* Los PNG locales son siluetas negras: forzarlas a blanco sobre fondo oscuro. */
+.mod-icon[src*="assets/"] {
+  filter: brightness(0) invert(1);
+}
 
 /* Filtros de inventario con color por tipo */
 .inv-filter[data-inv-filter="all"].active {
