@@ -53,12 +53,19 @@
   const abFocusChecks = $('abFocusChecks');
   const abTagsChecks = $('abTagsChecks');
   const abCountersChecks = $('abCountersChecks');
-  const abRequiredChecks = $('abRequiredChecks');
-  const abRecommendedChecks = $('abRecommendedChecks');
+  const abRequiredSearch = $('abRequiredSearch');
+  const abRequiredResults = $('abRequiredResults');
+  const abRequiredSelected = $('abRequiredSelected');
+  const abRecommendedSearch = $('abRecommendedSearch');
+  const abRecommendedResults = $('abRecommendedResults');
+  const abRecommendedSelected = $('abRecommendedSelected');
   const abLoadoutRows = $('abLoadoutRows');
   const abAddRow = $('abAddRow');
   const abWhy = $('abWhy');
   const abVideo = $('abVideo');
+  const abSetName = $('abSetName');
+  const abSetPieces = $('abSetPieces');
+  const abSetText = $('abSetText');
   const abSubmit = $('abSubmit');
   const abCancelEdit = $('abCancelEdit');
   const abStatus = $('abStatus');
@@ -91,6 +98,7 @@
       missingKey: 'Falta clave:', optional: 'Opcional:',
       youLack: '(te falta)', savedByYou: 'Guardada por ti', saved: 'Guardada', save: 'Guardar',
       copied: 'Enlace copiado ✓', copy: 'Copiar enlace', watchVideo: 'Ver showcase',
+      setBonusWord: 'Set bonus', piecesWord: 'piezas',
       copyTitle: 'Copia un enlace para compartir esta build por DM',
       shareUnavailable: 'No se pudo copiar. Enlace:',
       sharedBuild: 'Build compartida', backToRecommended: 'Ver recomendaciones',
@@ -211,16 +219,17 @@
       adminCounters: 'Campeones / contadores',
       adminRequired: 'Equipo clave (requisitos)',
       adminRecommended: 'Equipo recomendado (opcional)',
-      adminRequiredHint: 'Marca los ítems del catálogo que la build necesita. Se usa para la checklist y “Te falta”.',
+      adminRequiredHint: 'Busca por nombre y añade ítems del catálogo completo. Se usa para la checklist y “Te falta”.',
       adminRecommendedHint: 'Opcional: ítems que mejoran la build.',
       adminLoadout: 'Loadout',
       adminAddRow: '+ Añadir fila',
-      adminRemoveRow: 'Quitar fila',
+      adminRemoveRow: 'Quitar fila', adminRemoveItem: 'Quitar ítem',
       adminSlot: 'Slot',
       adminItem: 'Ítem o indicación',
       adminItemPlaceholder: 'Ej. Synthoceps',
       adminWhy: 'Por qué funciona (una razón por línea)',
       adminVideo: 'Video de YouTube (opcional)', adminVideoPlaceholder: 'https://www.youtube.com/watch?v=...',
+      adminSetName: 'Set bonus (nombre)', adminSetPieces: 'Piezas para el bonus', adminSetText: 'Qué da el set bonus', adminSetTextPlaceholder: 'Descripción breve del bonus',
       adminWhyPlaceholder: 'Ej. Gran supervivencia sostenida en contenido difícil.',
       adminPublish: 'Publicar build',
       adminSave: 'Guardar cambios',
@@ -253,6 +262,7 @@
       missingKey: 'Missing key:', optional: 'Optional:',
       youLack: '(missing)', savedByYou: 'Saved by you', saved: 'Saved', save: 'Save',
       copied: 'Link copied ✓', copy: 'Copy link', watchVideo: 'Watch showcase',
+      setBonusWord: 'Set bonus', piecesWord: 'pieces',
       copyTitle: 'Copy a link to share this build in a DM',
       shareUnavailable: 'Could not copy. Link:',
       sharedBuild: 'Shared build', backToRecommended: 'View recommendations',
@@ -373,16 +383,17 @@
       adminCounters: 'Champions / counters',
       adminRequired: 'Key gear (requirements)',
       adminRecommended: 'Recommended gear (optional)',
-      adminRequiredHint: 'Tick catalog items the build needs. Used for the checklist and “missing”.',
+      adminRequiredHint: 'Search by name and add items from the full catalog. Used for the checklist and “missing”.',
       adminRecommendedHint: 'Optional: items that improve the build.',
       adminLoadout: 'Loadout',
       adminAddRow: '+ Add row',
-      adminRemoveRow: 'Remove row',
+      adminRemoveRow: 'Remove row', adminRemoveItem: 'Remove item',
       adminSlot: 'Slot',
       adminItem: 'Item or note',
       adminItemPlaceholder: 'E.g. Synthoceps',
       adminWhy: 'Why it works (one reason per line)',
       adminVideo: 'YouTube video (optional)', adminVideoPlaceholder: 'https://www.youtube.com/watch?v=...',
+      adminSetName: 'Set bonus (name)', adminSetPieces: 'Pieces for the bonus', adminSetText: 'What the set bonus grants', adminSetTextPlaceholder: 'Short description of the bonus',
       adminWhyPlaceholder: 'E.g. Great sustained survivability in hard content.',
       adminPublish: 'Post build',
       adminSave: 'Save changes',
@@ -822,6 +833,7 @@
       if (!state.selected.has(String(it.hash))) continue;
       const cat = catalogItemForInventoryItem(it);
       if (cat) owned.add(cat.id);
+      if (it.hash != null) owned.add(`itm_${it.hash}`);
     }
     state.owned = owned;
   }
@@ -924,6 +936,14 @@
   }
 
   function itemById(id) { return byId(INVENTORY_ITEMS, id); }
+
+  // Nombre visible de un ítem de build: catálogo curado o metadatos del manifest.
+  function buildItemName(build, id) {
+    const cat = itemById(id);
+    if (cat) return catalogDisplayName(cat);
+    const meta = [...((build && build.requiredItems) || []), ...((build && build.recommendedItems) || [])].find(x => x.id === id);
+    return (meta && meta.name) || id;
+  }
   function getSelectedModifierObjects() {
     return [...state.selectedMods].map(getModById).filter(Boolean);
   }
@@ -986,13 +1006,13 @@
       score += ownedRequired.length * 14;
       score -= missingRequired.length * 16;
       if (missingRequired.length === 0) positives.push(t('hasAllRequired'));
-      else if (ownedRequired.length > 0) warnings.push(t('hasSomeRequired', ownedRequired.length, required.length, missingRequired.map(id => catalogDisplayName(itemById(id)) || id).join(', ')));
-      else warnings.push(t('missingRequired', missingRequired.map(id => catalogDisplayName(itemById(id)) || id).join(', ')));
+      else if (ownedRequired.length > 0) warnings.push(t('hasSomeRequired', ownedRequired.length, required.length, missingRequired.map(id => buildItemName(build, id)).join(', ')));
+      else warnings.push(t('missingRequired', missingRequired.map(id => buildItemName(build, id)).join(', ')));
     }
 
     if (ownedRecommended.length) {
       score += ownedRecommended.length * 4;
-      positives.push(t('hasRecommended', ownedRecommended.map(id => catalogDisplayName(itemById(id)) || id).join(', ')));
+      positives.push(t('hasRecommended', ownedRecommended.map(id => buildItemName(build, id)).join(', ')));
     }
 
     const checklist = buildChecklist(build, ctx, missingRequired, missingRecommended);
@@ -1019,20 +1039,21 @@
     const items = [];
     for (const id of missingRequired) {
       const it = itemById(id);
-      if (it) {
-        const name = catalogDisplayName(it);
-        const alternatives = findAlternatives(it, build);
-        items.push({
-          text: alternatives.length
-            ? `${t('missingKey')} ${name} → ${LANG==='en'?'alternatives':'alternativas'}: ${alternatives.join(', ')}`
-            : `${t('missingKey')} ${name}`,
-          cls: 'is-missing'
-        });
-      }
+      const name = buildItemName(build, id);
+      const alternatives = it ? findAlternatives(it, build) : [];
+      items.push({
+        text: alternatives.length
+          ? `${t('missingKey')} ${name} → ${LANG==='en'?'alternatives':'alternativas'}: ${alternatives.join(', ')}`
+          : `${t('missingKey')} ${name}`,
+        cls: 'is-missing'
+      });
     }
     for (const id of missingRecommended) {
-      const it = itemById(id);
-      if (it) items.push({ text: `${t('optional')} ${catalogDisplayName(it)}`, cls: 'is-warn' });
+      items.push({ text: `${t('optional')} ${buildItemName(build, id)}`, cls: 'is-warn' });
+    }
+    if (build.setBonus && build.setBonus.name) {
+      const pieces = build.setBonus.pieces ? ` · ${build.setBonus.pieces} ${t('piecesWord')}` : '';
+      items.push({ text: `${t('setBonusWord')}: ${build.setBonus.name}${pieces}`, cls: 'is-warn' });
     }
     const selectedMods = ctx.modifiers;
     const counters = new Set(build.counters || []);
@@ -1196,6 +1217,14 @@
     } catch { return ''; }
   }
 
+  function setBonusHtml(build) {
+    const sb = build && build.setBonus;
+    if (!sb || !sb.name) return '';
+    const pieces = sb.pieces ? ` · ${sb.pieces} ${escapeHtml(t('piecesWord'))}` : '';
+    const desc = sb.description ? `<span class="set-bonus-desc">${escapeHtml(sb.description)}</span>` : '';
+    return `<div class="set-bonus"><span class="set-bonus-name">${escapeHtml(t('setBonusWord'))}: ${escapeHtml(sb.name)}${pieces}</span>${desc}</div>`;
+  }
+
   function videoLinkHtml(build) {
     const url = youtubeVideoUrl(build);
     if (!url) return '';
@@ -1231,8 +1260,8 @@
   }
 
   function missingLineHtml(r) {
-    const missingReqNames = r.missingRequired.map(id => catalogDisplayName(itemById(id)) || id);
-    const missingRecNames = r.missingRecommended.map(id => catalogDisplayName(itemById(id)) || id);
+    const missingReqNames = r.missingRequired.map(id => buildItemName(r.build, id));
+    const missingRecNames = r.missingRecommended.map(id => buildItemName(r.build, id));
     const missingParts = [];
     if (missingReqNames.length) missingParts.push(`<strong>${escapeHtml(t('missingKey'))}</strong> ${escapeHtml(missingReqNames.join(', '))}`);
     if (missingRecNames.length) missingParts.push(`<strong>${escapeHtml(t('optional'))}</strong> ${escapeHtml(missingRecNames.join(', '))}`);
@@ -1260,6 +1289,7 @@
           ${why.map(w => `<span class="reason-pill">${escapeHtml(w)}</span>`).join('')}
         </div>
         ${missingLineHtml(r)}
+        ${setBonusHtml(b)}
         <div class="list-loadout">
           <h4 class="subhead">${escapeHtml(t('loadout'))}</h4>
           <ul class="loadout-list">
@@ -1298,6 +1328,7 @@
           ${why.map(w => `<span class="reason-pill">${escapeHtml(w)}</span>`).join('')}
         </div>
         ${missingLineHtml(r)}
+        ${setBonusHtml(b)}
 
         <div class="card-columns">
           <div>
@@ -1350,7 +1381,7 @@
     const likes = getLikes(b.id);
     const liked = state.liked.has(b.id);
     const reason = r.reasons[0] || (r.warnings[0] || t('genericGood'));
-    const miss = r.missingRequired.length ? ` · ${escapeHtml(t('missing'))}: ${escapeHtml(r.missingRequired.map(id => catalogDisplayName(itemById(id)) || id).join(', '))}` : '';
+    const miss = r.missingRequired.length ? ` · ${escapeHtml(t('missing'))}: ${escapeHtml(r.missingRequired.map(id => buildItemName(r.build, id)).join(', '))}` : '';
     return `
       <div class="alt-item" data-build-id="${escapeAttr(b.id)}" data-class-key="${escapeAttr(classColorKey(b.class))}" data-subclass-key="${escapeAttr(subclassColorKey(b.subclass))}">
         <div class="alt-top">
@@ -1917,6 +1948,12 @@
     if (abAddRow) abAddRow.textContent = t('adminAddRow');
     setText('#abWhyLabel', t('adminWhy'));
     if (abWhy) abWhy.placeholder = t('adminWhyPlaceholder');
+    setText('#abSetNameLabel', t('adminSetName'));
+    setText('#abSetPiecesLabel', t('adminSetPieces'));
+    setOption('#abSetPieces', '2', `2 ${t('piecesWord')}`);
+    setOption('#abSetPieces', '4', `4 ${t('piecesWord')}`);
+    setText('#abSetTextLabel', t('adminSetText'));
+    if (abSetText) abSetText.placeholder = t('adminSetTextPlaceholder');
     setText('#abVideoLabel', t('adminVideo'));
     if (abVideo) abVideo.placeholder = t('adminVideoPlaceholder');
     if (abSubmit) abSubmit.textContent = adminEditingId ? t('adminSave') : t('adminPublish');
@@ -2204,8 +2241,6 @@
     abFocusChecks.innerHTML = focus.map(v => adminChoiceHtml('abFocus', v, labelStyle(v))).join('');
     abTagsChecks.innerHTML = tags.map(v => adminChoiceHtml('abTags', v, formatTags([v]))).join('');
     abCountersChecks.innerHTML = counters.map(([v, l]) => adminChoiceHtml('abCounters', v, l)).join('');
-    abRequiredChecks.innerHTML = INVENTORY_ITEMS.map(it => adminChoiceHtml('abRequired', it.id, catalogDisplayName(it))).join('');
-    abRecommendedChecks.innerHTML = INVENTORY_ITEMS.map(it => adminChoiceHtml('abRecommended', it.id, catalogDisplayName(it))).join('');
   }
 
   function checkedValues(name) {
@@ -2219,15 +2254,187 @@
     adminBuildForm.querySelectorAll(`input[name="${name}"]`).forEach(cb => { cb.checked = set.has(cb.value); });
   }
 
-  function syncItemChecks() {
-    if (!adminBuildForm) return;
-    const req = new Set(checkedValues('abRequired'));
-    adminBuildForm.querySelectorAll('input[name="abRecommended"]').forEach(cb => {
-      const conflict = req.has(cb.value);
-      if (conflict) cb.checked = false;
-      cb.disabled = conflict;
-      cb.closest('.admin-check')?.classList.toggle('is-disabled', conflict);
-    });
+  // Pickers de equipo clave/recomendado: buscador sobre catálogo curado +
+  // catálogo completo del manifest (/api/admin/catalog), con chips seleccionados.
+  const adminPickerState = {
+    required: { selected: new Map(), results: [], timer: null, seq: 0 },
+    recommended: { selected: new Map(), results: [], timer: null, seq: 0 }
+  };
+  const adminPickerEls = {
+    required: { search: abRequiredSearch, results: abRequiredResults, selected: abRequiredSelected },
+    recommended: { search: abRecommendedSearch, results: abRecommendedResults, selected: abRecommendedSelected }
+  };
+
+  function curatedPickerItem(it) {
+    const meta = [it.class ? labelClass(it.class) : labelSlot(it.type === 'exotic' ? 'Exótico' : 'Arma')];
+    for (const tag of (it.tags || []).slice(0, 2)) meta.push(formatTags([tag]));
+    return {
+      id: it.id,
+      name: catalogDisplayName(it),
+      nameEn: it.bungieName || catalogDisplayName(it),
+      icon: '',
+      metaText: meta.filter(Boolean).join(' · ')
+    };
+  }
+
+  function normalizePickerItem(raw) {
+    if (!raw || typeof raw !== 'object' || !raw.id || !raw.name) return null;
+    const bits = [];
+    if (raw.tierType) bits.push(tierLabel(raw));
+    bits.push(raw.itemType === 2 ? (LANG === 'en' ? 'Armor' : 'Armadura') : (LANG === 'en' ? 'Weapon' : 'Arma'));
+    const cls = classLabel(raw.classType);
+    if (cls) bits.push(cls);
+    return {
+      id: String(raw.id),
+      name: String(raw.name),
+      nameEn: String(raw.nameEn || raw.name),
+      icon: String(raw.icon || ''),
+      hash: raw.hash != null ? String(raw.hash) : null,
+      itemType: raw.itemType,
+      tierType: raw.tierType,
+      tierTypeName: raw.tierTypeName || '',
+      classType: raw.classType,
+      metaText: bits.filter(Boolean).join(' · ')
+    };
+  }
+
+  function renderPickerResults(kind) {
+    const st = adminPickerState[kind];
+    const els = adminPickerEls[kind];
+    if (!els.results) return;
+    if (!st.results.length) { els.results.hidden = true; els.results.innerHTML = ''; return; }
+    els.results.hidden = false;
+    els.results.innerHTML = st.results.map(it => {
+      const disabled = st.selected.has(it.id) || (kind === 'recommended' && adminPickerState.required.selected.has(it.id));
+      const icon = it.icon
+        ? `<img class="admin-picker-icon" src="${escapeAttr(it.icon)}" alt="" loading="lazy">`
+        : `<span class="admin-picker-icon admin-picker-icon--empty" aria-hidden="true">◆</span>`;
+      return `<button type="button" class="admin-picker-result${disabled ? ' is-disabled' : ''}" data-picker-add="${kind}" data-item-id="${escapeAttr(it.id)}" ${disabled ? 'disabled' : ''}>${icon}<span class="admin-picker-main"><span class="admin-picker-name">${escapeHtml(it.name)}</span><span class="admin-picker-meta">${escapeHtml(it.metaText || '')}</span></span></button>`;
+    }).join('');
+  }
+
+  function renderPickerSelected(kind) {
+    const st = adminPickerState[kind];
+    const els = adminPickerEls[kind];
+    if (!els.selected) return;
+    els.selected.innerHTML = [...st.selected.values()].map(it => {
+      const icon = it.icon ? `<img src="${escapeAttr(it.icon)}" alt="" loading="lazy">` : '';
+      return `<span class="admin-picker-chip">${icon}<span>${escapeHtml(it.name)}</span><button type="button" data-picker-remove="${kind}" data-item-id="${escapeAttr(it.id)}" aria-label="${escapeHtml(t('adminRemoveItem'))}: ${escapeHtml(it.name)}">×</button></span>`;
+    }).join('');
+  }
+
+  function syncItemPickers() {
+    const req = adminPickerState.required.selected;
+    for (const id of [...adminPickerState.recommended.selected.keys()]) {
+      if (req.has(id)) adminPickerState.recommended.selected.delete(id);
+    }
+    renderPickerSelected('required');
+    renderPickerSelected('recommended');
+    renderPickerResults('required');
+    renderPickerResults('recommended');
+  }
+
+  function addPickerItem(kind, item) {
+    if (!item || !item.id) return;
+    if (kind === 'recommended' && adminPickerState.required.selected.has(item.id)) return;
+    adminPickerState[kind].selected.set(item.id, item);
+    if (kind === 'required') adminPickerState.recommended.selected.delete(item.id);
+    const els = adminPickerEls[kind];
+    if (els.search) els.search.value = '';
+    adminPickerState[kind].results = [];
+    syncItemPickers();
+    els.search?.focus();
+  }
+
+  function removePickerItem(kind, id) {
+    adminPickerState[kind].selected.delete(id);
+    syncItemPickers();
+  }
+
+  async function searchAdminItems(query) {
+    const q = String(query || '').trim();
+    const nq = normalize(q);
+    const local = INVENTORY_ITEMS
+      .filter(it => !nq || normalize([it.name?.es, it.name?.en, it.bungieName].filter(Boolean).join(' ')).includes(nq))
+      .map(curatedPickerItem);
+    if (nq.length < 2) return local.slice(0, 12);
+    let remote = [];
+    try {
+      const res = await fetch(`/api/admin/catalog?q=${encodeURIComponent(q)}&limit=20`);
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        remote = (Array.isArray(data.items) ? data.items : []).map(normalizePickerItem).filter(Boolean);
+      }
+    } catch { /* solo catálogo local */ }
+    const localKeys = new Set(local.map(it => normalize(it.nameEn || it.name)));
+    const merged = [...local];
+    for (const it of remote) {
+      if (merged.some(x => x.id === it.id)) continue;
+      if (it.id.startsWith('itm_') && localKeys.has(normalize(it.nameEn || it.name))) continue;
+      merged.push(it);
+    }
+    return merged.slice(0, 20);
+  }
+
+  function queueAdminPickerSearch(kind) {
+    const st = adminPickerState[kind];
+    const els = adminPickerEls[kind];
+    if (!els.search) return;
+    if (st.timer) clearTimeout(st.timer);
+    const seq = ++st.seq;
+    const query = els.search.value;
+    st.timer = setTimeout(async () => {
+      const results = await searchAdminItems(query);
+      if (seq !== st.seq) return;
+      st.results = results;
+      renderPickerResults(kind);
+    }, 250);
+  }
+
+  async function hydratePickerItems(kind, ids) {
+    const st = adminPickerState[kind];
+    for (const rawId of (ids || [])) {
+      const id = String(rawId);
+      if (kind === 'recommended' && adminPickerState.required.selected.has(id)) continue;
+      if (st.selected.has(id)) continue;
+      let item = null;
+      const cat = itemById(id);
+      if (cat) item = curatedPickerItem(cat);
+      else if (id.startsWith('itm_')) {
+        try {
+          const res = await fetch(`/api/admin/catalog?hash=${encodeURIComponent(id.slice(4))}`);
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            item = normalizePickerItem((data.items || [])[0]);
+          }
+        } catch { /* placeholder abajo */ }
+        if (!item) item = { id, name: id, nameEn: id, icon: '', metaText: '' };
+      } else {
+        item = { id, name: id, nameEn: id, icon: '', metaText: '' };
+      }
+      if (item) st.selected.set(id, item);
+    }
+    syncItemPickers();
+  }
+
+  function initAdminPickers() {
+    for (const kind of ['required', 'recommended']) {
+      const els = adminPickerEls[kind];
+      if (!els.search) continue;
+      els.search.addEventListener('input', () => queueAdminPickerSearch(kind));
+      els.search.addEventListener('focus', () => queueAdminPickerSearch(kind));
+      els.results?.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-picker-add]');
+        if (!btn || btn.disabled) return;
+        const item = adminPickerState[kind].results.find(x => x.id === btn.dataset.itemId);
+        if (item) addPickerItem(kind, item);
+      });
+      els.selected?.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-picker-remove]');
+        if (!btn) return;
+        removePickerItem(kind, btn.dataset.itemId);
+      });
+    }
   }
 
   const ADMIN_SLOTS = ['Subclase', 'Exótico', 'Arma', 'Primaria', 'Especial', 'Energética', 'Pesada', 'Alternativa', 'Mods', 'Stats'];
@@ -2249,9 +2456,14 @@
     adminEditingId = null;
     if (!adminBuildForm) return;
     adminBuildForm.reset();
+    for (const kind of ['required', 'recommended']) {
+      adminPickerState[kind].selected.clear();
+      adminPickerState[kind].results = [];
+      adminPickerState[kind].seq++;
+    }
     if (abLoadoutRows) abLoadoutRows.innerHTML = '';
     addLoadoutRow({ slot: 'Subclase', item: '' });
-    syncItemChecks();
+    syncItemPickers();
     if (abSubmit) abSubmit.textContent = t('adminPublish');
     if (abCancelEdit) abCancelEdit.hidden = true;
     setAdminStatus(abStatus, '', false);
@@ -2271,10 +2483,15 @@
       focus: checkedValues('abFocus'),
       tags: checkedValues('abTags'),
       counters: checkedValues('abCounters'),
-      required: checkedValues('abRequired'),
-      recommended: checkedValues('abRecommended'),
+      required: [...adminPickerState.required.selected.keys()],
+      recommended: [...adminPickerState.recommended.selected.keys()],
+      requiredItems: [...adminPickerState.required.selected.values()].filter(it => it.id.startsWith('itm_')).map(it => ({ id: it.id, name: it.name, nameEn: it.nameEn || it.name, icon: it.icon || '' })),
+      recommendedItems: [...adminPickerState.recommended.selected.values()].filter(it => it.id.startsWith('itm_')).map(it => ({ id: it.id, name: it.name, nameEn: it.nameEn || it.name, icon: it.icon || '' })),
       loadout,
       why: (abWhy?.value || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean),
+      setBonusName: (abSetName?.value || '').trim(),
+      setBonusPieces: Number(abSetPieces?.value || 0),
+      setBonusText: (abSetText?.value || '').trim(),
       videoUrl: (abVideo?.value || '').trim()
     };
   }
@@ -2309,13 +2526,18 @@
     setCheckedValues('abFocus', b.focus);
     setCheckedValues('abTags', b.tags);
     setCheckedValues('abCounters', b.counters);
-    setCheckedValues('abRequired', b.required);
-    setCheckedValues('abRecommended', b.recommended);
+    adminPickerState.required.selected.clear();
+    adminPickerState.recommended.selected.clear();
+    hydratePickerItems('required', b.required).catch(() => {});
+    hydratePickerItems('recommended', b.recommended).catch(() => {});
     if (abLoadoutRows) abLoadoutRows.innerHTML = '';
     (Array.isArray(b.loadout) && b.loadout.length ? b.loadout : [{ slot: 'Subclase', item: '' }]).forEach(row => addLoadoutRow(row));
     abWhy.value = (Array.isArray(b.why) ? b.why : []).join('\n');
     if (abVideo) abVideo.value = b.videoUrl || '';
-    syncItemChecks();
+    if (abSetName) abSetName.value = b.setBonus?.name || '';
+    if (abSetPieces) abSetPieces.value = String(b.setBonus?.pieces || 0);
+    if (abSetText) abSetText.value = b.setBonus?.description || '';
+    syncItemPickers();
     abSubmit.textContent = t('adminSave');
     if (abCancelEdit) abCancelEdit.hidden = false;
     setAdminStatus(abStatus, '', false);
@@ -2460,10 +2682,8 @@
     setOauthStatus(t('disconnected'));
     refreshOAuthStatus().catch(() => {});
   });
+  initAdminPickers();
   if (adminBuildForm) {
-    adminBuildForm.addEventListener('change', (e) => {
-      if (e.target && e.target.matches && e.target.matches('input[name="abRequired"]')) syncItemChecks();
-    });
     adminBuildForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const payload = collectAdminPayload();

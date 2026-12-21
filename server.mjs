@@ -643,6 +643,10 @@ const ADMIN_COUNTERS = ['anti_barrier', 'anti_overload', 'anti_unstoppable', 'sh
 const ADMIN_SLOTS = ['Subclase', 'Exótico', 'Arma', 'Primaria', 'Energética', 'Especial', 'Pesada', 'Alternativa', 'Mods', 'Stats'];
 const SAFE_ID_RE = /^[a-z0-9_]{2,48}$/i;
 
+function normalizeSearchText(value) {
+  return String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+}
+
 function flattenAdminList(value, allowed, max = 20) {
   if (!Array.isArray(value)) return [];
   const out = [];
@@ -687,6 +691,39 @@ function normalizeAdminBuild(input, existing = null) {
   const why = whyRaw.map(x => String(x || '').trim().slice(0, 240)).filter(Boolean).slice(0, 6);
   if (!why.length) why.push('Build publicada desde el panel de admin.');
 
+  // Set bonus de armadura (meta actual): nombre + piezas + descripción, opcional.
+  const setBonusName = String(src.setBonusName || src.setBonus?.name || '').trim().slice(0, 80);
+  const setBonusPiecesRaw = Number(src.setBonusPieces ?? src.setBonus?.pieces ?? 0);
+  const setBonusPieces = [2, 4].includes(setBonusPiecesRaw) ? setBonusPiecesRaw : 0;
+  const setBonusText = String(src.setBonusText || src.setBonus?.description || '').trim().slice(0, 300);
+  if ((setBonusText || setBonusPieces) && !setBonusName) {
+    throw new Error('Ponle un nombre al set bonus o déjalo vacío.');
+  }
+  const setBonus = setBonusName ? { name: setBonusName, pieces: setBonusPieces, description: setBonusText } : null;
+
+  // Metadatos de ítems del manifest completo (ids itm_<hash>): nombre/icono
+  // para que la checklist pueda nombrarlos sin el catálogo curado local.
+  const normalizeItemMeta = (value, allowedIds) => {
+    if (!Array.isArray(value)) return [];
+    const out = [];
+    for (const raw of value) {
+      if (!raw || typeof raw !== 'object') continue;
+      const id = String(raw.id || '').trim();
+      const name = String(raw.name || '').trim().slice(0, 80);
+      if (!SAFE_ID_RE.test(id) || !name || !allowedIds.includes(id)) continue;
+      if (out.some(x => x.id === id)) continue;
+      const nameEn = String(raw.nameEn || '').trim().slice(0, 80);
+      let icon = String(raw.icon || '').trim().slice(0, 300);
+      const iconOk = icon.startsWith('/common/') || /^https:\/\/www\.bungie\.net\//.test(icon);
+      if (!iconOk) icon = '';
+      out.push({ id, name, ...(nameEn ? { nameEn } : {}), ...(icon ? { icon } : {}) });
+      if (out.length >= 12) break;
+    }
+    return out;
+  };
+  const requiredItems = normalizeItemMeta(src.requiredItems, required);
+  const recommendedItems = normalizeItemMeta(src.recommendedItems, recommended);
+
   const videoUrlRaw = String(src.videoUrl || '').trim().slice(0, 300);
   let videoUrl = '';
   if (videoUrlRaw) {
@@ -714,6 +751,9 @@ function normalizeAdminBuild(input, existing = null) {
     loadout,
     why,
     ...(videoUrl ? { videoUrl } : {}),
+    ...(setBonus ? { setBonus } : {}),
+    ...(requiredItems.length ? { requiredItems } : {}),
+    ...(recommendedItems.length ? { recommendedItems } : {}),
     source: 'admin',
     createdAt: existing?.createdAt || now,
     updatedAt: now
@@ -1403,6 +1443,56 @@ async function handler(req, res) {
       const auth = await getAdminAuth(req);
       if (!auth.ok) return sendJson(res, auth.status, { error: auth.error, message: auth.message });
       return sendJson(res, 200, { ok: true, membershipId: auth.session.membershipId, displayName: auth.session.displayName || '' });
+    }
+    // ---- Admin: buscador del catálogo completo (manifest) para los pickers ----
+    if (pathname === '/api/admin/catalog' && req.method === 'GET') {
+      if (!checkRateLimit('admin-read', req, res)) return;
+      const auth = await getAdminAuth(req);
+      if (!auth.ok) return sendJson(res, auth.status, { error: auth.error, message: auth.message });
+      try {
+        const apiKey = auth.session.apiKey || SERVER_API_KEY;
+        const index = await getItemIndex(apiKey);
+        const hashOnly = String(url.searchParams.get('hash') || '').trim();
+        const q = normalizeSearchText(url.searchParams.get('q') || '');
+        const limit = Math.max(1, Math.min(30, Number(url.searchParams.get('limit') || 20) || 20));
+        const entries = Object.entries(index || {});
+        let matches = [];
+        if (hashOnly) {
+          matches = entries.filter(([hash]) => hash === hashOnly).slice(0, 1);
+        } else if (q.length >= 2) {
+          matches = entries
+            .filter(([, def]) => def && (def.itemType === 2 || def.itemType === 3))
+            .filter(([, def]) => {
+              const hay = normalizeSearchText(`${def.name || ''} ${def.nameEn || ''} ${def.itemTypeDisplayName || ''}`);
+              return hay.includes(q);
+            })
+            .sort(([ha, a], [hb, b]) => {
+              const rank = (def) => {
+                const n = normalizeSearchText(def.name || '');
+                const ne = normalizeSearchText(def.nameEn || '');
+                if (n.startsWith(q) || ne.startsWith(q)) return 0;
+                return 1;
+              };
+              return rank(a) - rank(b) || String(a.name || '').localeCompare(String(b.name || ''));
+            })
+            .slice(0, limit);
+        }
+        const items = matches.map(([hash, def]) => ({
+          id: `itm_${hash}`,
+          hash: String(hash),
+          name: def.name || '',
+          nameEn: def.nameEn || def.name || '',
+          icon: def.icon ? (String(def.icon).startsWith('http') ? def.icon : `${BUNGIE}${def.icon}`) : '',
+          itemType: def.itemType,
+          tierType: def.tierType ?? 0,
+          tierTypeName: def.tierTypeName || '',
+          classType: def.classType ?? 3
+        })).filter(it => it.name);
+        return sendJson(res, 200, { ok: true, items });
+      } catch (e) {
+        console.error('Admin catalog error:', e.message);
+        return sendJson(res, 502, { error: 'catalog', message: 'No se pudo cargar el catálogo de ítems.' });
+      }
     }
     if (pathname === '/api/admin/builds' || pathname.startsWith('/api/admin/builds/')) {
       if (!checkRateLimit(req.method === 'GET' ? 'admin-read' : 'admin-mutation', req, res)) return;

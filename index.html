@@ -227,14 +227,22 @@
 
           <fieldset class="admin-fieldset">
             <legend id="abRequiredLegend">Equipo clave (requisitos)</legend>
-            <p class="admin-help" id="abRequiredHint">Marca los ítems del catálogo que la build necesita. Se usa para la checklist y “Te falta”.</p>
-            <div class="admin-checks admin-item-checks" id="abRequiredChecks"></div>
+            <p class="admin-help" id="abRequiredHint">Busca por nombre y añade ítems del catálogo completo. Se usa para la checklist y “Te falta”.</p>
+            <div class="admin-picker">
+              <input id="abRequiredSearch" class="text-input" type="search" placeholder="Buscar exótico, arma o armadura…" autocomplete="off" />
+              <div class="admin-picker-results" id="abRequiredResults" hidden></div>
+              <div class="admin-picker-selected" id="abRequiredSelected"></div>
+            </div>
           </fieldset>
 
           <fieldset class="admin-fieldset">
             <legend id="abRecommendedLegend">Equipo recomendado (opcional)</legend>
             <p class="admin-help" id="abRecommendedHint">Opcional: ítems que mejoran la build.</p>
-            <div class="admin-checks admin-item-checks" id="abRecommendedChecks"></div>
+            <div class="admin-picker">
+              <input id="abRecommendedSearch" class="text-input" type="search" placeholder="Buscar exótico, arma o armadura…" autocomplete="off" />
+              <div class="admin-picker-results" id="abRecommendedResults" hidden></div>
+              <div class="admin-picker-selected" id="abRecommendedSelected"></div>
+            </div>
           </fieldset>
 
           <div class="admin-field-block">
@@ -243,6 +251,26 @@
               <button type="button" id="abAddRow" class="text-btn">+ Añadir fila</button>
             </div>
             <div id="abLoadoutRows" class="admin-loadout-rows"></div>
+          </div>
+
+          <div class="admin-grid">
+            <div class="field">
+              <label for="abSetName" id="abSetNameLabel">Set bonus (nombre)</label>
+              <input id="abSetName" class="text-input" type="text" maxlength="80" placeholder="Nombre del conjunto de armadura" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="abSetPieces" id="abSetPiecesLabel">Piezas para el bonus</label>
+              <select id="abSetPieces">
+                <option value="0">—</option>
+                <option value="2">2 piezas</option>
+                <option value="4">4 piezas</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="abSetText" id="abSetTextLabel">Qué da el set bonus</label>
+            <textarea id="abSetText" class="text-input admin-textarea" rows="2" maxlength="300" placeholder="Descripción breve del bonus"></textarea>
           </div>
 
           <div class="field">
